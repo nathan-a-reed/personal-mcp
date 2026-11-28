@@ -1,0 +1,25 @@
+import { describe, expect, it } from 'vitest';
+import { loadConfig } from '../lib/config.ts';
+import { addPersonalMcp } from '../lib/personal-mcp-app.ts';
+import { createTestApp, exampleAccounts, exampleVariables } from './fixtures.ts';
+
+describe('addPersonalMcp', () => {
+  it('targets each environment at its own account in us-east-1', () => {
+    const stages = addPersonalMcp(createTestApp(), loadConfig(exampleVariables));
+
+    expect(stages.test?.account).toBe(exampleAccounts.test);
+    expect(stages.prod?.account).toBe(exampleAccounts.prod);
+    expect(stages.test?.region).toBe('us-east-1');
+    expect(stages.prod?.region).toBe('us-east-1');
+  });
+
+  it('adds no stage for an environment without an account ID', () => {
+    const stages = addPersonalMcp(
+      createTestApp(),
+      loadConfig({ TEST_ACCOUNT_ID: exampleAccounts.test }),
+    );
+
+    expect(stages.prod).toBeUndefined();
+    expect(stages.test?.stageName).toBe('Test');
+  });
+});
