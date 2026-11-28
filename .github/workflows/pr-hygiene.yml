@@ -1,0 +1,15 @@
+name: PR hygiene
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  pr-hygiene:
+    name: PR hygiene
+    # The standards sync replaces this ref with the commit SHA of the shared workflow.
+    uses: nathan-a-reed/engineering-standards/.github/workflows/pr-hygiene.yml@0daf3c6b2101b75a7dfb158d2dcd2e48553087eb
