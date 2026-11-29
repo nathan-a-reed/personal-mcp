@@ -6,15 +6,16 @@ import pytest
 from pydantic import JsonValue
 
 from mcp_server.memory.errors import (
+    BodyIntegrityError,
     InvalidInputError,
     RecordNotFoundError,
     TopLevelFolderNotFoundError,
     VersionConflictError,
 )
 from mcp_server.memory.models import Record
-from mcp_server.memory.service import MemoryService
+from mcp_server.memory.service import MemoryService, StoredRecord
 
-from .fakes import InMemoryMemoryRepository
+from .fakes import InMemoryBodyStore, InMemoryMemoryRepository
 
 USER = "user-a"
 NOW = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
@@ -26,8 +27,13 @@ def repository() -> InMemoryMemoryRepository:
 
 
 @pytest.fixture
-def service(repository: InMemoryMemoryRepository) -> MemoryService:
-    return MemoryService(repository, clock=lambda: NOW)
+def bodies() -> InMemoryBodyStore:
+    return InMemoryBodyStore()
+
+
+@pytest.fixture
+def service(repository: InMemoryMemoryRepository, bodies: InMemoryBodyStore) -> MemoryService:
+    return MemoryService(repository, bodies, clock=lambda: NOW)
 
 
 def test_describing_a_top_level_folder_creates_it(
@@ -210,16 +216,19 @@ def test_refuses_to_update_a_record_that_does_not_exist(with_profile: MemoryServ
 class RacingMemoryRepository(InMemoryMemoryRepository):
     """Lets another write move the record to version 5 just before each save."""
 
-    def save_record(self, user_id: str, record: Record, expected_version: int | None) -> None:
-        self.current[user_id][record.id] = record.model_copy(update={"version": 5})
-        super().save_record(user_id, record, expected_version)
+    def save_record(self, user_id: str, stored: StoredRecord, expected_version: int | None) -> None:
+        moved = stored.record.model_copy(update={"version": 5})
+        self.current[user_id][moved.id] = StoredRecord(moved)
+        super().save_record(user_id, stored, expected_version)
 
 
 def test_reports_a_conflict_when_another_write_lands_first() -> None:
     repository = RacingMemoryRepository()
-    service = MemoryService(repository, clock=lambda: NOW)
+    service = MemoryService(repository, InMemoryBodyStore(), clock=lambda: NOW)
     service.describe_folder(USER, "profile", "About the user.")
-    InMemoryMemoryRepository.save_record(repository, USER, existing_record(), expected_version=None)
+    InMemoryMemoryRepository.save_record(
+        repository, USER, StoredRecord(existing_record()), expected_version=None
+    )
 
     with pytest.raises(VersionConflictError, match="at version 5"):
         put(service, body="Late", expected_version=1)
@@ -255,8 +264,8 @@ def test_rejects_a_record_under_an_unknown_top_level_folder(with_profile: Memory
         ({"tags": ["a"] * 11}, "tags"),
         ({"tags": ["x" * 41]}, "tags"),
         ({"source": "summary"}, "source"),
-        ({"body": "x" * (32 * 1024 + 1)}, "32 KB"),
-        ({"body": "é" * (16 * 1024 + 1)}, "32 KB"),
+        ({"body": "x" * (256 * 1024 + 1)}, "256 KB"),
+        ({"body": "é" * (128 * 1024 + 1)}, "256 KB"),
         ({"body": "\ud800"}, "valid Unicode"),
         ({"fields": {"text": "x" * 8200}}, "8 KB"),
     ],
@@ -270,10 +279,10 @@ def test_rejects_a_record_that_breaks_the_limits(
         put(with_profile, record_id, **changes)
 
 
-def test_accepts_a_body_of_exactly_32_kb(with_profile: MemoryService) -> None:
-    record = put(with_profile, body="x" * 32 * 1024)
+def test_accepts_a_body_of_exactly_256_kb(with_profile: MemoryService) -> None:
+    record = put(with_profile, body="x" * 256 * 1024)
 
-    assert len(record.body) == 32 * 1024
+    assert len(record.body) == 256 * 1024
 
 
 def test_gets_past_versions_and_reports_missing_entries_in_order(
@@ -351,3 +360,108 @@ def test_one_user_cannot_read_change_or_list_history_of_another_users_records(
         )
     [record] = with_profile.get_records(USER, ["profile/contact"]).records
     assert record.version == 1
+
+
+INLINE_LIMIT = 32 * 1024
+
+
+def test_keeps_a_body_of_exactly_32_kb_in_the_table(
+    with_profile: MemoryService, repository: InMemoryMemoryRepository, bodies: InMemoryBodyStore
+) -> None:
+    put(with_profile, body="x" * INLINE_LIMIT)
+
+    stored = repository.current[USER]["profile/contact"]
+    assert stored.body_in_store is False
+    assert bodies.objects == {}
+
+
+def test_moves_a_body_over_32_kb_to_the_body_store_and_returns_it_whole(
+    with_profile: MemoryService, repository: InMemoryMemoryRepository, bodies: InMemoryBodyStore
+) -> None:
+    body = "é" * (INLINE_LIMIT // 2) + "x"
+    record = put(with_profile, body=body)
+
+    stored = repository.current[USER]["profile/contact"]
+    assert stored.body_in_store is True
+    assert stored.record.body == ""
+    assert bodies.objects == {(USER, record.sha256): body.encode()}
+    [fetched] = with_profile.get_records(USER, ["profile/contact"]).records
+    assert fetched.body == body
+    assert record.body == body
+
+
+def test_identical_large_bodies_share_one_object(
+    with_profile: MemoryService, bodies: InMemoryBodyStore
+) -> None:
+    body = "y" * (INLINE_LIMIT + 1)
+    put(with_profile, "profile/first", body=body)
+    put(with_profile, "profile/second", body=body)
+
+    assert len(bodies.objects) == 1
+
+
+def test_reads_a_past_version_whose_body_is_in_the_body_store(
+    with_profile: MemoryService,
+) -> None:
+    large = "z" * (INLINE_LIMIT + 1)
+    put(with_profile, body=large)
+    put(with_profile, body="small", expected_version=1)
+
+    [past] = with_profile.get_records(USER, ["profile/contact@1"]).records
+
+    assert past.body == large
+
+
+def test_refuses_to_return_a_body_that_was_changed_in_the_body_store(
+    with_profile: MemoryService, bodies: InMemoryBodyStore
+) -> None:
+    record = put(with_profile, body="w" * (INLINE_LIMIT + 1))
+    bodies.objects[(USER, record.sha256)] = b"tampered"
+
+    with pytest.raises(BodyIntegrityError, match="profile/contact"):
+        with_profile.get_records(USER, ["profile/contact"])
+
+
+def test_refuses_to_return_a_record_whose_body_object_is_missing(
+    with_profile: MemoryService, bodies: InMemoryBodyStore
+) -> None:
+    put(with_profile, body="w" * (INLINE_LIMIT + 1))
+    bodies.objects.clear()
+
+    with pytest.raises(BodyIntegrityError):
+        with_profile.get_records(USER, ["profile/contact"])
+
+
+def test_refuses_to_return_a_table_body_that_no_longer_matches_its_hash(
+    with_profile: MemoryService, repository: InMemoryMemoryRepository
+) -> None:
+    put(with_profile)
+    stored = repository.current[USER]["profile/contact"]
+    tampered = stored.record.model_copy(update={"body": "Email: attacker@example.com"})
+    repository.current[USER]["profile/contact"] = StoredRecord(tampered)
+
+    with pytest.raises(BodyIntegrityError):
+        with_profile.get_records(USER, ["profile/contact"])
+
+
+def test_keys_body_objects_by_the_calling_user(
+    with_profile: MemoryService, bodies: InMemoryBodyStore
+) -> None:
+    body = "v" * (INLINE_LIMIT + 1)
+    with_profile.describe_folder("user-b", "profile", "About user B.")
+    put(with_profile, body=body)
+    with_profile.put_record(
+        "user-b", "profile/contact", subject="B", body=body, source="user_verbatim"
+    )
+
+    assert sorted(user for user, _ in bodies.objects) == ["user-a", "user-b"]
+
+
+def test_refuses_to_return_more_than_256_kb_of_bodies_at_once(
+    with_profile: MemoryService,
+) -> None:
+    for name in ("one", "two"):
+        put(with_profile, f"profile/{name}", body="u" * 200 * 1024)
+
+    with pytest.raises(InvalidInputError, match="ask for fewer"):
+        with_profile.get_records(USER, ["profile/one", "profile/two"])

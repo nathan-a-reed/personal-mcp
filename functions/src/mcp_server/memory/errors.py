@@ -42,3 +42,13 @@ class VersionConflictError(MemoryBankError):
             "still applies."
         )
         self.current_version = current_version
+
+
+class BodyIntegrityError(MemoryBankError):
+    """A stored body is missing or does not match its hash, so it was not returned."""
+
+    def __init__(self, entry: str) -> None:
+        super().__init__(
+            f"The stored body of '{entry}' failed its integrity check, so it was not returned. "
+            "Tell the user; an earlier version may still be intact (see memory_history)."
+        )

@@ -11,7 +11,7 @@ from mcp_server.observability import metrics
 from mcp_server.token_verifier import CognitoTokenVerifier
 
 from .conftest import SETTINGS, USER_ID, FakeSigningKeys, TokenFactory
-from .fakes import FailingMemoryRepository, InMemoryMemoryRepository
+from .fakes import FailingMemoryRepository, InMemoryBodyStore, InMemoryMemoryRepository
 
 DOMAIN = "abc123.execute-api.us-east-1.amazonaws.com"
 RESOURCE_URL = f"https://{DOMAIN}/mcp"
@@ -49,9 +49,13 @@ def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def invoker(signing_keys: FakeSigningKeys, repository: MemoryRepository) -> Invoke:
+def invoker(
+    signing_keys: FakeSigningKeys,
+    repository: MemoryRepository,
+    bodies: InMemoryBodyStore | None = None,
+) -> Invoke:
     verifier = CognitoTokenVerifier(SETTINGS, signing_keys)
-    memory = MemoryService(repository)
+    memory = MemoryService(repository, bodies or InMemoryBodyStore())
     return lambda event: handle(event, None, SETTINGS, verifier, memory)  # type: ignore[arg-type]
 
 
@@ -61,8 +65,17 @@ def repository() -> InMemoryMemoryRepository:
 
 
 @pytest.fixture
-def invoke(signing_keys: FakeSigningKeys, repository: InMemoryMemoryRepository) -> Invoke:
-    return invoker(signing_keys, repository)
+def bodies() -> InMemoryBodyStore:
+    return InMemoryBodyStore()
+
+
+@pytest.fixture
+def invoke(
+    signing_keys: FakeSigningKeys,
+    repository: InMemoryMemoryRepository,
+    bodies: InMemoryBodyStore,
+) -> Invoke:
+    return invoker(signing_keys, repository, bodies)
 
 
 @pytest.fixture(autouse=True)
@@ -369,3 +382,74 @@ def test_marks_record_reads_as_read_only_and_writes_as_additive(
     assert annotations["memory_history"]["readOnlyHint"] is True
     assert annotations["memory_put"]["readOnlyHint"] is False
     assert annotations["memory_put"]["destructiveHint"] is False
+
+
+def test_stores_a_large_body_under_the_signed_in_users_key(
+    invoke: Invoke,
+    http_event: EventFactory,
+    make_token: TokenFactory,
+    bodies: InMemoryBodyStore,
+) -> None:
+    token = make_token()
+    body = "Long notes\n" * 4000
+    call(
+        invoke, http_event, token, "memory_describe_folder", {"path": "profile", "description": "x"}
+    )
+    put = {"id": "profile/notes", "subject": "Notes", "body": body, "source": "user_verbatim"}
+
+    call(invoke, http_event, token, "memory_put", put)
+    fetched = call(invoke, http_event, token, "memory_get", {"ids": ["profile/notes"]})
+
+    assert [user for user, _ in bodies.objects] == [USER_ID]
+    assert fetched["structuredContent"]["records"][0]["body"] == body
+
+
+def test_reports_and_counts_a_body_that_fails_its_integrity_check(
+    invoke: Invoke,
+    http_event: EventFactory,
+    make_token: TokenFactory,
+    bodies: InMemoryBodyStore,
+) -> None:
+    token = make_token()
+    call(
+        invoke, http_event, token, "memory_describe_folder", {"path": "profile", "description": "x"}
+    )
+    put = {
+        "id": "profile/notes",
+        "subject": "Notes",
+        "body": "n" * 40_000,
+        "source": "user_verbatim",
+    }
+    call(invoke, http_event, token, "memory_put", put)
+    for key in bodies.objects:
+        bodies.objects[key] = b"tampered"
+
+    result = call(invoke, http_event, token, "memory_get", {"ids": ["profile/notes"]})
+
+    assert result["isError"] is True
+    assert "integrity check" in result["content"][0]["text"]
+    assert "BodyIntegrityFailures" in metrics.metric_set
+
+
+LAMBDA_RESPONSE_LIMIT = 6 * 1024 * 1024
+
+
+def test_keeps_the_largest_record_response_inside_lambdas_response_limit(
+    invoke: Invoke, http_event: EventFactory, make_token: TokenFactory
+) -> None:
+    # Control characters expand most: JSON escapes each to six characters, and the body
+    # appears twice in the response and is escaped up to three times.
+    token = make_token()
+    body = "\x01" * 256 * 1024
+    call(
+        invoke, http_event, token, "memory_describe_folder", {"path": "profile", "description": "x"}
+    )
+    put = {"id": "profile/notes", "subject": "Notes", "body": body, "source": "claude_written"}
+    call(invoke, http_event, token, "memory_put", put)
+
+    response = invoke(
+        http_event(body=call_tool("memory_get", {"ids": ["profile/notes"]}), headers=bearer(token))
+    )
+
+    assert tool_result(response)["isError"] is False
+    assert len(json.dumps(response)) < LAMBDA_RESPONSE_LIMIT

@@ -10,7 +10,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from mcp_server.memory.errors import MemoryBankError
+from mcp_server.memory.errors import BodyIntegrityError, MemoryBankError
 from mcp_server.memory.models import (
     Body,
     Fields,
@@ -57,6 +57,8 @@ def instrumented[**P, R](tool: str, fn: Callable[P, R]) -> Callable[P, R]:
             return fn(*args, **kwargs)
         except MemoryBankError as exc:
             outcome = "rejected"
+            if isinstance(exc, BodyIntegrityError):
+                metrics.add_metric(name="BodyIntegrityFailures", unit=MetricUnit.Count, value=1)
             raise ToolError(str(exc)) from exc
         except Exception:
             outcome = "failed"

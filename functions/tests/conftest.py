@@ -20,6 +20,7 @@ os.environ.setdefault("USER_POOL_ID", "us-east-1_EXAMPLE")
 os.environ.setdefault("USER_POOL_CLIENT_ID", "example-client-id")
 os.environ.setdefault("REQUIRED_SCOPE", "personal-mcp/mcp")
 os.environ.setdefault("MEMORY_TABLE_NAME", "example-memory-table")
+os.environ.setdefault("MEMORY_BUCKET_NAME", "example-memory-bucket")
 os.environ.setdefault("ALLOWLIST_PARAMETER", "/example/sign-up-allowlist")
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -29,6 +30,7 @@ SETTINGS = Settings(
     client_id="example-client-id",
     required_scope="personal-mcp/mcp",
     memory_table_name="example-memory-table",
+    memory_bucket_name="example-memory-bucket",
 )
 USER_ID = "8f0b7c1e-2a3d-4e5f-9a6b-7c8d9e0f1a2b"
 KEY_ID = "test-key"

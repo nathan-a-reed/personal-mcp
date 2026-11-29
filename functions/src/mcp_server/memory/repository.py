@@ -7,6 +7,7 @@ from mcp_server.memory.models import Folder, HistoryEntry, Record, top_level
 from mcp_server.memory.service import (
     RecordChangedError,
     RecordRef,
+    StoredRecord,
     TopLevelFolderMissingError,
 )
 
@@ -52,14 +53,20 @@ def _ref_sort_key(ref: RecordRef) -> str:
     return _version_sort_key(ref.id, ref.version)
 
 
-def _record_attributes(record: Record) -> dict[str, AttributeValueTypeDef]:
+def _record_attributes(stored: StoredRecord) -> dict[str, AttributeValueTypeDef]:
+    record = stored.record
+    # A body in the body store is found by the record's hash, so the item holds a flag
+    # instead of the body.
+    body: dict[str, AttributeValueTypeDef] = (
+        {"bodyInStore": {"BOOL": True}} if stored.body_in_store else {"body": {"S": record.body}}
+    )
     # `fields` is stored as JSON text, so its values come back exactly as written
     # instead of passing through DynamoDB's number and map types.
     return {
         "id": {"S": record.id},
         "subject": {"S": record.subject},
         "tags": {"L": [{"S": tag} for tag in record.tags]},
-        "body": {"S": record.body},
+        **body,
         "fieldsJson": {"S": json.dumps(record.fields, ensure_ascii=False)},
         "source": {"S": record.source},
         "version": {"N": str(record.version)},
@@ -69,12 +76,13 @@ def _record_attributes(record: Record) -> dict[str, AttributeValueTypeDef]:
     }
 
 
-def _record(item: Item) -> Record:
-    return Record(
+def _stored_record(item: Item) -> StoredRecord:
+    body_in_store = item.get("bodyInStore", {}).get("BOOL", False)
+    record = Record(
         id=item["id"]["S"],
         subject=item["subject"]["S"],
         tags=[tag["S"] for tag in item["tags"]["L"]],
-        body=item["body"]["S"],
+        body="" if body_in_store else item["body"]["S"],
         fields=json.loads(item["fieldsJson"]["S"]),
         source=item["source"]["S"],  # type: ignore[arg-type]  # Validated by the model.
         version=int(item["version"]["N"]),
@@ -82,6 +90,7 @@ def _record(item: Item) -> Record:
         last_edited_at=datetime.fromisoformat(item["lastEditedAt"]["S"]),
         sha256=item["sha256"]["S"],
     )
+    return StoredRecord(record, body_in_store=body_in_store)
 
 
 class DynamoDbMemoryRepository:
@@ -147,17 +156,18 @@ class DynamoDbMemoryRepository:
                 raise TopLevelFolderMissingError from exc
             raise
 
-    def current_record(self, user_id: str, record_id: str) -> Record | None:
+    def current_record(self, user_id: str, record_id: str) -> StoredRecord | None:
         item = self._client.get_item(
             TableName=self._table_name,
             Key={"pk": {"S": _user_key(user_id)}, "sk": {"S": _record_sort_key(record_id)}},
             ConsistentRead=True,
         ).get("Item")
-        return _record(item) if item else None
+        return _stored_record(item) if item else None
 
-    def save_record(self, user_id: str, record: Record, expected_version: int | None) -> None:
+    def save_record(self, user_id: str, stored: StoredRecord, expected_version: int | None) -> None:
+        record = stored.record
         pk: AttributeValueTypeDef = {"S": _user_key(user_id)}
-        attributes = _record_attributes(record)
+        attributes = _record_attributes(stored)
         if expected_version is None:
             current_condition: dict[str, object] = {
                 "ConditionExpression": "attribute_not_exists(pk)"
@@ -211,9 +221,9 @@ class DynamoDbMemoryRepository:
                 raise RecordChangedError from exc
             raise
 
-    def records(self, user_id: str, refs: Sequence[RecordRef]) -> dict[RecordRef, Record]:
+    def records(self, user_id: str, refs: Sequence[RecordRef]) -> dict[RecordRef, StoredRecord]:
         by_sort_key = {_ref_sort_key(ref): ref for ref in refs}
-        found: dict[RecordRef, Record] = {}
+        found: dict[RecordRef, StoredRecord] = {}
         request: dict[str, KeysAndAttributesTypeDef] = {
             self._table_name: {
                 "Keys": [
@@ -226,7 +236,7 @@ class DynamoDbMemoryRepository:
         for _ in range(_BATCH_GET_ATTEMPTS):
             response = self._client.batch_get_item(RequestItems=request)
             for item in response.get("Responses", {}).get(self._table_name, []):
-                found[by_sort_key[item["sk"]["S"]]] = _record(item)
+                found[by_sort_key[item["sk"]["S"]]] = _stored_record(item)
             unprocessed = response.get("UnprocessedKeys", {})
             if not unprocessed:
                 return found

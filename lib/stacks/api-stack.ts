@@ -27,6 +27,8 @@ import {
   type IFunction,
 } from 'aws-cdk-lib/aws-lambda';
 import { LogGroup, type RetentionDays } from 'aws-cdk-lib/aws-logs';
+import type { IManagedPolicy } from 'aws-cdk-lib/aws-iam';
+import type { IBucket } from 'aws-cdk-lib/aws-s3';
 import { Topic } from 'aws-cdk-lib/aws-sns';
 import { EmailSubscription } from 'aws-cdk-lib/aws-sns-subscriptions';
 import type { Construct } from 'constructs';
@@ -50,6 +52,10 @@ export interface ApiStackProps extends StackProps {
   readonly preSignUpFunction: IFunction;
   /** The memory bank's table, encrypted with a customer-managed key. */
   readonly memoryTable: ITableV2;
+  /** Record bodies too large for the table, encrypted with the same key. */
+  readonly bodiesBucket: IBucket;
+  /** Lets the function read and write body objects (`DataStack.bodiesAccessPolicy`). */
+  readonly bodiesAccessPolicy: IManagedPolicy;
 }
 
 /**
@@ -101,6 +107,7 @@ export class ApiStack extends Stack {
         USER_POOL_CLIENT_ID: props.clientId,
         REQUIRED_SCOPE: props.requiredScope,
         MEMORY_TABLE_NAME: props.memoryTable.tableName,
+        MEMORY_BUCKET_NAME: props.bodiesBucket.bucketName,
         POWERTOOLS_SERVICE_NAME: 'personal-mcp',
       },
       logGroup: new LogGroup(this, 'McpFunctionLogs', { retention: props.logRetention }),
@@ -119,6 +126,7 @@ export class ApiStack extends Stack {
       ],
     });
     memoryKey.grant(this.mcpFunction, ...memoryKeyActions);
+    this.mcpFunction.role?.addManagedPolicy(props.bodiesAccessPolicy);
     Validations.of(this.mcpFunction).acknowledge({
       id: 'AwsSolutions::AwsSolutions-IAM4[Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]',
       reason:
@@ -231,6 +239,19 @@ export class ApiStack extends Stack {
         period,
       }),
       'An MCP tool failed unexpectedly.',
+    );
+    // A body that fails its hash check, or is missing, means stored data changed outside
+    // the server; the record is not returned.
+    alarm(
+      'MemoryBodyIntegrityFailures',
+      new Metric({
+        namespace: 'PersonalMcp',
+        metricName: 'BodyIntegrityFailures',
+        dimensionsMap: { service: 'personal-mcp' },
+        statistic: 'Sum',
+        period,
+      }),
+      'A memory record body failed its integrity check.',
     );
     alarm(
       'MemoryTableThrottles',

@@ -9,6 +9,7 @@ from mangum import Mangum
 from mangum.types import LambdaContext as MangumContext
 from mcp.server.auth.provider import TokenVerifier
 
+from mcp_server.memory.body_store import S3BodyStore
 from mcp_server.memory.repository import DynamoDbMemoryRepository
 from mcp_server.memory.service import MemoryService
 from mcp_server.observability import logger, metrics
@@ -25,13 +26,15 @@ logging.getLogger("mcp.server.mcpserver.server").setLevel(logging.WARNING)
 _settings = Settings.from_environment(os.environ)
 _verifier = CognitoTokenVerifier(_settings, JwksSigningKeys(_settings.jwks_url))
 # Well inside the function's 15-second timeout, with retries for throttling.
-_dynamodb = boto3.client(
-    "dynamodb",
-    config=Config(
-        connect_timeout=2, read_timeout=5, retries={"mode": "standard", "max_attempts": 3}
-    ),
+_aws_config = Config(
+    connect_timeout=2, read_timeout=5, retries={"mode": "standard", "max_attempts": 3}
 )
-_memory = MemoryService(DynamoDbMemoryRepository(_dynamodb, _settings.memory_table_name))
+_memory = MemoryService(
+    DynamoDbMemoryRepository(
+        boto3.client("dynamodb", config=_aws_config), _settings.memory_table_name
+    ),
+    S3BodyStore(boto3.client("s3", config=_aws_config), _settings.memory_bucket_name),
+)
 
 # Lambda events and responses are free-form JSON objects.
 LambdaEvent = dict[str, Any]
