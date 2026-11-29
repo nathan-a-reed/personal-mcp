@@ -3,7 +3,8 @@ import { defineConfig } from 'eslint/config';
 import tseslint from 'typescript-eslint';
 
 export default defineConfig(
-  { ignores: ['cdk.out/', 'coverage/'] },
+  // functions/ is the Python project; its virtual environment holds third-party JavaScript.
+  { ignores: ['cdk.out/', 'coverage/', 'functions/'] },
   eslint.configs.recommended,
   tseslint.configs.strictTypeChecked,
   tseslint.configs.stylisticTypeChecked,
