@@ -2,12 +2,12 @@
 
 A remote MCP server that gives Claude Code extra tools for coding work. It runs serverless on AWS, supports multiple users, and signs users in through Cognito.
 
-**Status:** in development. The server is deployed to test and prod with Cognito sign-in and a `whoami` test tool; the features below are planned.
+**Status:** in development. The server is deployed to test and prod with Cognito sign-in and the memory bank; Confluence section editing is planned.
 
 ## Features
 
-- **Memory bank:** stores information and returns it exactly as written, with version history, conditional updates, and soft deletes.
-- **Confluence section editing:** reads and replaces one section of a page, so a small edit does not cost a full-page read.
+- **Memory bank (live):** stores information in folders and returns it exactly as written, with version history, conditional updates, soft deletes and restores, and keyword search. Tools: `memory_list`, `memory_search`, `memory_get`, `memory_put`, `memory_describe_folder`, `memory_history`, `memory_delete`, `memory_restore`.
+- **Confluence section editing (planned):** reads and replaces one section of a page, so a small edit does not cost a full-page read.
 
 ## Local development
 
