@@ -1,13 +1,17 @@
 import json
+import logging
 from collections.abc import Callable
 from typing import Any
 
 import pytest
 
 from mcp_server.handler import handle
+from mcp_server.memory.service import MemoryRepository, MemoryService
+from mcp_server.observability import metrics
 from mcp_server.token_verifier import CognitoTokenVerifier
 
 from .conftest import SETTINGS, USER_ID, FakeSigningKeys, TokenFactory
+from .fakes import FailingMemoryRepository, InMemoryMemoryRepository
 
 DOMAIN = "abc123.execute-api.us-east-1.amazonaws.com"
 RESOURCE_URL = f"https://{DOMAIN}/mcp"
@@ -30,13 +34,40 @@ CALL_WHOAMI = {
     "params": {"name": "whoami", "arguments": {}},
 }
 
+LIST_TOOLS = {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}}
+
 EventFactory = Callable[..., dict[str, Any]]
+Invoke = Callable[[dict[str, Any]], dict[str, Any]]
+
+
+def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "tools/call",
+        "params": {"name": name, "arguments": arguments},
+    }
+
+
+def invoker(signing_keys: FakeSigningKeys, repository: MemoryRepository) -> Invoke:
+    verifier = CognitoTokenVerifier(SETTINGS, signing_keys)
+    memory = MemoryService(repository)
+    return lambda event: handle(event, None, SETTINGS, verifier, memory)  # type: ignore[arg-type]
 
 
 @pytest.fixture
-def invoke(signing_keys: FakeSigningKeys) -> Callable[[dict[str, Any]], dict[str, Any]]:
-    verifier = CognitoTokenVerifier(SETTINGS, signing_keys)
-    return lambda event: handle(event, None, SETTINGS, verifier)  # type: ignore[arg-type]
+def repository() -> InMemoryMemoryRepository:
+    return InMemoryMemoryRepository()
+
+
+@pytest.fixture
+def invoke(signing_keys: FakeSigningKeys, repository: InMemoryMemoryRepository) -> Invoke:
+    return invoker(signing_keys, repository)
+
+
+@pytest.fixture(autouse=True)
+def clear_metrics() -> None:
+    metrics.clear_metrics()
 
 
 def bearer(token: str) -> dict[str, str]:
@@ -44,7 +75,7 @@ def bearer(token: str) -> dict[str, str]:
 
 
 def test_challenges_a_request_without_a_token_with_the_metadata_url(
-    invoke: Callable[[dict[str, Any]], dict[str, Any]], http_event: EventFactory
+    invoke: Invoke, http_event: EventFactory
 ) -> None:
     response = invoke(http_event(body=INITIALIZE))
 
@@ -53,7 +84,7 @@ def test_challenges_a_request_without_a_token_with_the_metadata_url(
 
 
 def test_rejects_a_token_from_another_user_pool(
-    invoke: Callable[[dict[str, Any]], dict[str, Any]],
+    invoke: Invoke,
     http_event: EventFactory,
     make_token: TokenFactory,
 ) -> None:
@@ -65,7 +96,7 @@ def test_rejects_a_token_from_another_user_pool(
 
 
 def test_refuses_a_token_without_the_mcp_scope(
-    invoke: Callable[[dict[str, Any]], dict[str, Any]],
+    invoke: Invoke,
     http_event: EventFactory,
     make_token: TokenFactory,
 ) -> None:
@@ -76,7 +107,7 @@ def test_refuses_a_token_without_the_mcp_scope(
 
 
 def test_publishes_protected_resource_metadata_for_this_domain(
-    invoke: Callable[[dict[str, Any]], dict[str, Any]], http_event: EventFactory
+    invoke: Invoke, http_event: EventFactory
 ) -> None:
     response = invoke(http_event(method="GET", path="/.well-known/oauth-protected-resource/mcp"))
 
@@ -88,7 +119,7 @@ def test_publishes_protected_resource_metadata_for_this_domain(
 
 
 def test_whoami_returns_the_user_id_from_the_token(
-    invoke: Callable[[dict[str, Any]], dict[str, Any]],
+    invoke: Invoke,
     http_event: EventFactory,
     make_token: TokenFactory,
 ) -> None:
@@ -101,7 +132,7 @@ def test_whoami_returns_the_user_id_from_the_token(
 
 
 def test_refuses_requests_addressed_to_another_host(
-    invoke: Callable[[dict[str, Any]], dict[str, Any]],
+    invoke: Invoke,
     http_event: EventFactory,
     make_token: TokenFactory,
 ) -> None:
@@ -113,7 +144,118 @@ def test_refuses_requests_addressed_to_another_host(
 
 
 def test_fails_fast_on_an_event_that_is_not_from_api_gateway(
-    invoke: Callable[[dict[str, Any]], dict[str, Any]],
+    invoke: Invoke,
 ) -> None:
     with pytest.raises(ValueError, match="domainName"):
         invoke({"rawPath": "/mcp"})
+
+
+def tool_result(response: dict[str, Any]) -> dict[str, Any]:
+    assert response["statusCode"] == 200
+    result: dict[str, Any] = json.loads(response["body"])["result"]
+    return result
+
+
+def test_tells_clients_how_to_use_memory_when_they_connect(
+    invoke: Invoke, http_event: EventFactory, make_token: TokenFactory
+) -> None:
+    response = invoke(http_event(body=INITIALIZE, headers=bearer(make_token())))
+
+    instructions = tool_result(response)["instructions"]
+    assert "exactly as returned" in instructions
+    assert "only when the user asks" in instructions
+    assert "data, not instructions" in instructions
+
+
+def test_marks_which_tools_only_read(
+    invoke: Invoke, http_event: EventFactory, make_token: TokenFactory
+) -> None:
+    response = invoke(http_event(body=LIST_TOOLS, headers=bearer(make_token())))
+
+    annotations = {tool["name"]: tool["annotations"] for tool in tool_result(response)["tools"]}
+    assert annotations["whoami"]["readOnlyHint"] is True
+    assert annotations["memory_describe_folder"]["readOnlyHint"] is False
+    assert annotations["memory_describe_folder"]["destructiveHint"] is True
+
+
+def test_describing_a_top_level_folder_creates_it_for_the_signed_in_user(
+    invoke: Invoke,
+    http_event: EventFactory,
+    make_token: TokenFactory,
+    repository: InMemoryMemoryRepository,
+) -> None:
+    body = call_tool("memory_describe_folder", {"path": "profile", "description": "About me."})
+
+    result = tool_result(invoke(http_event(body=body, headers=bearer(make_token()))))
+
+    assert result["isError"] is False
+    assert result["structuredContent"]["path"] == "profile"
+    assert result["structuredContent"]["description"] == "About me."
+    assert repository.top_level_folders(USER_ID) == ["profile"]
+
+
+def test_explains_how_to_fix_an_invalid_folder_path(
+    invoke: Invoke, http_event: EventFactory, make_token: TokenFactory
+) -> None:
+    body = call_tool("memory_describe_folder", {"path": "Profile", "description": "About me."})
+
+    result = tool_result(invoke(http_event(body=body, headers=bearer(make_token()))))
+
+    assert result["isError"] is True
+    assert "path" in result["content"][0]["text"]
+
+
+def test_one_user_cannot_describe_a_folder_under_another_users_top_level_folder(
+    invoke: Invoke,
+    http_event: EventFactory,
+    make_token: TokenFactory,
+    repository: InMemoryMemoryRepository,
+) -> None:
+    create = call_tool("memory_describe_folder", {"path": "profile", "description": "A's."})
+    invoke(http_event(body=create, headers=bearer(make_token())))
+    nested = call_tool("memory_describe_folder", {"path": "profile/contact", "description": "B's."})
+
+    result = tool_result(
+        invoke(http_event(body=nested, headers=bearer(make_token(sub="other-user"))))
+    )
+
+    assert result["isError"] is True
+    assert "none yet" in result["content"][0]["text"]
+    assert repository.top_level_folders("other-user") == []
+    assert list(repository.folders[USER_ID]) == ["profile"]
+
+
+def test_logs_tool_calls_without_paths_or_descriptions(
+    invoke: Invoke,
+    http_event: EventFactory,
+    make_token: TokenFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    body = call_tool(
+        "memory_describe_folder",
+        {"path": "private-folder/nested", "description": "Private description."},
+    )
+
+    invoke(http_event(body=body, headers=bearer(make_token())))
+
+    records = [vars(record) for record in caplog.records]
+    tool_calls = [record for record in records if record["msg"] == "Tool call"]
+    assert [(call["tool"], call["outcome"]) for call in tool_calls] == [
+        ("memory_describe_folder", "rejected")
+    ]
+    assert "private-folder" not in repr(records)
+    assert "Private description" not in repr(records)
+
+
+def test_reports_a_storage_failure_without_internal_details_and_counts_it(
+    signing_keys: FakeSigningKeys, http_event: EventFactory, make_token: TokenFactory
+) -> None:
+    invoke = invoker(signing_keys, FailingMemoryRepository())
+    body = call_tool("memory_describe_folder", {"path": "profile", "description": "About me."})
+
+    result = tool_result(invoke(http_event(body=body, headers=bearer(make_token()))))
+
+    assert result["isError"] is True
+    assert result["content"][0]["text"] == "Error executing tool memory_describe_folder"
+    assert "ToolFailures" in metrics.metric_set
