@@ -59,8 +59,8 @@ export class ApiStack extends Stack {
       },
       logGroup: new LogGroup(this, 'McpFunctionLogs', { retention: props.logRetention }),
     });
-    Validations.of(this.mcpFunction.role ?? this.mcpFunction).acknowledge({
-      id: 'AwsSolutions::AwsSolutions-IAM4',
+    Validations.of(this.mcpFunction).acknowledge({
+      id: 'AwsSolutions::AwsSolutions-IAM4[Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]',
       reason:
         'AWSLambdaBasicExecutionRole only lets the function write its own logs; the function calls no AWS APIs.',
     });

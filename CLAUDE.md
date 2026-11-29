@@ -51,7 +51,7 @@ Node.js 24 runs the TypeScript directly through type stripping; there is no buil
 | `npm run lint` | ESLint |
 | `npm run typecheck` | `tsc` type check (no emit) |
 | `npm test` | Vitest tests |
-| `npm run synth` | `cdk synth` with cdk-nag; bundles the functions with uv; needs `TEST_ACCOUNT_ID=444455556666 PROD_ACCOUNT_ID=777788889999 ALARM_EMAIL=alarms@example.com` or similar |
+| `npm run synth` | `cdk synth '**'` with cdk-nag, so stacks inside stages are validated; bundles the functions with uv; needs `TEST_ACCOUNT_ID=444455556666 PROD_ACCOUNT_ID=777788889999 ALARM_EMAIL=alarms@example.com` or similar |
 | `node scripts/smoke-test.ts <mcp-url>` | Checks a deployed API's metadata and 401 challenge |
 
 Functions, from `functions/` (uv installs the Python version in `.python-version`):
