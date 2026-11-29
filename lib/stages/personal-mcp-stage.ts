@@ -26,6 +26,7 @@ export class PersonalMcpStage extends Stage {
       environmentConfig,
       claudeCallbackUrls: config.claudeCallbackUrls,
       mcpScope: config.mcpScope,
+      signUpAllowlist: config.signUpAllowlist,
     });
 
     this.api = new ApiStack(this, 'Api', {
@@ -37,6 +38,7 @@ export class PersonalMcpStage extends Stage {
       logRetention: environmentConfig.logRetention,
       throttle: config.apiThrottle,
       alarmEmail: config.alarmEmail,
+      preSignUpFunction: this.auth.preSignUpFunction,
     });
   }
 }

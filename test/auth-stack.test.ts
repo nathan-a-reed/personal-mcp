@@ -17,9 +17,48 @@ const environments: EnvironmentName[] = ['test', 'prod'];
 describe.each(environments)('user pool in %s', (environment) => {
   const template = authTemplate(environment);
 
-  it('lets only administrators create accounts', () => {
+  it('lets people sign up only through the allowlist trigger', () => {
+    const [trigger] = Object.keys(
+      template.findResources('AWS::Lambda::Function', {
+        Properties: { Handler: 'pre_sign_up.handler.lambda_handler' },
+      }),
+    );
+    expect(trigger).toBeDefined();
     template.hasResourceProperties('AWS::Cognito::UserPool', {
-      AdminCreateUserConfig: { AllowAdminCreateUserOnly: true },
+      AdminCreateUserConfig: { AllowAdminCreateUserOnly: false },
+      LambdaConfig: { PreSignUp: { 'Fn::GetAtt': [trigger, 'Arn'] } },
+    });
+  });
+
+  it('keeps the allowlist in an SSM parameter that only the trigger can read', () => {
+    template.hasResourceProperties('AWS::SSM::Parameter', {
+      Type: 'String',
+      Value: 'owner@example.com,friend@example.com',
+    });
+    const [parameter] = Object.keys(template.findResources('AWS::SSM::Parameter'));
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      Handler: 'pre_sign_up.handler.lambda_handler',
+      Architectures: ['arm64'],
+      Environment: { Variables: Match.objectLike({ ALLOWLIST_PARAMETER: { Ref: parameter } }) },
+    });
+    const statements = Object.values(template.findResources('AWS::IAM::Policy')).flatMap(
+      (policy) =>
+        (policy as { Properties: { PolicyDocument: { Statement: { Resource: unknown }[] } } })
+          .Properties.PolicyDocument.Statement,
+    );
+    expect(statements).toHaveLength(1);
+    expect(JSON.stringify(statements[0]?.Resource)).toContain(parameter);
+  });
+
+  it('never puts allowlisted addresses in the trigger function', () => {
+    const functions = template.findResources('AWS::Lambda::Function');
+
+    expect(JSON.stringify(functions)).not.toContain('example.com');
+  });
+
+  it('keeps the trigger logs for a set period', () => {
+    template.hasResourceProperties('AWS::Logs::LogGroup', {
+      RetentionInDays: environment === 'prod' ? 90 : 30,
     });
   });
 

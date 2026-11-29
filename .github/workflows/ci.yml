@@ -49,6 +49,7 @@ jobs:
       TEST_ACCOUNT_ID: '444455556666'
       PROD_ACCOUNT_ID: '777788889999'
       ALARM_EMAIL: alarms@example.com
+      SIGNUP_ALLOWLIST: owner@example.com
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -13,6 +13,9 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+  # The Lambda runtime provides boto3, so it is installed for tests and type checks only.
+  "boto3>=1.40",
+  "boto3-stubs[ssm]>=1.40",
   "mypy>=1.18",
   "pytest>=8.4",
   "ruff>=0.14",

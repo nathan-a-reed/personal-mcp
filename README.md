@@ -42,7 +42,7 @@ Workflows authenticate through OIDC roles from `aws-foundation`; no AWS keys are
 2. In Claude, add a custom connector with that URL. Under the OAuth client settings, use your own client: enter the client ID and leave the secret blank.
 3. Sign in, register an authenticator app on first sign-in, and call the `whoami` tool.
 
-Sign-up is closed until the allowlist is in place, so an administrator creates accounts with `aws cognito-idp admin-create-user`.
+Only addresses on the sign-up allowlist can create an account ([ADR 0008](docs/adr/0008-sign-up-allowlist.md)). The allowlist is the `SIGNUP_ALLOWLIST` secret in each GitHub environment, comma-separated; change it there and run the environment's deploy. An administrator can also create an account with `aws cognito-idp admin-create-user`, which skips the allowlist.
 
 ## Key decisions
 
@@ -51,6 +51,7 @@ Sign-up is closed until the allowlist is in place, so an administrator creates a
 - [ADR 0004](docs/adr/0004-serve-mcp-from-lambda.md): serve MCP from Lambda with the official Python SDK, stateless, behind Mangum
 - [ADR 0005](docs/adr/0005-validate-cognito-tokens-in-the-function.md): validate Cognito access tokens in the function, so clients get the sign-in challenge MCP requires
 - [ADR 0006](docs/adr/0006-claude-connector-client.md): register Claude's hosted apps as a public client with a scope that marks MCP tokens
+- [ADR 0008](docs/adr/0008-sign-up-allowlist.md): limit self sign-up to an allowlist with a Pre sign-up trigger
 
 ## Standards
 
