@@ -6,6 +6,7 @@ import {
   ManagedLoginVersion,
   Mfa,
   OAuthScope,
+  ResourceServerScope,
   StandardThreatProtectionMode,
   UserPool,
   UserPoolClient,
@@ -15,17 +16,25 @@ import {
 } from 'aws-cdk-lib/aws-cognito';
 import { StringParameter } from 'aws-cdk-lib/aws-ssm';
 import type { Construct } from 'constructs';
-import type { EnvironmentConfig, UserPoolEmailConfig } from '../config.ts';
+import {
+  mcpScopeName,
+  type EnvironmentConfig,
+  type McpScopeConfig,
+  type UserPoolEmailConfig,
+} from '../config.ts';
 
 export interface AuthStackProps extends StackProps {
   readonly environmentConfig: EnvironmentConfig;
-  readonly claudeCodeCallbackPort: number;
+  readonly claudeCallbackUrls: readonly string[];
+  readonly mcpScope: McpScopeConfig;
 }
 
-/** The user pool and the app client Claude Code signs in with. Stateful. */
+/** The user pool and the app client Claude signs in with. Stateful. */
 export class AuthStack extends Stack {
   public readonly userPool: UserPool;
-  public readonly claudeCodeClient: UserPoolClient;
+  public readonly claudeClient: UserPoolClient;
+  /** Scope a token must grant to call the MCP server. */
+  public readonly mcpScope: string;
 
   constructor(scope: Construct, id: string, props: AuthStackProps) {
     super(scope, id, props);
@@ -72,32 +81,50 @@ export class AuthStack extends Stack {
       managedLoginVersion: ManagedLoginVersion.NEWER_MANAGED_LOGIN,
     });
 
-    // Claude Code runs on the user's machine and cannot keep a secret, so it is a
-    // public client that relies on PKCE.
-    this.claudeCodeClient = this.userPool.addClient('ClaudeCodeClient', {
+    // Cognito access tokens have no audience, so a scope on a resource server marks
+    // tokens meant for the MCP server (ADR 0005).
+    const mcpServerScope = new ResourceServerScope({
+      scopeName: props.mcpScope.scopeName,
+      scopeDescription: 'Use the personal-mcp MCP server',
+    });
+    const resourceServer = this.userPool.addResourceServer('McpResourceServer', {
+      identifier: props.mcpScope.resourceServerId,
+      scopes: [mcpServerScope],
+    });
+    this.mcpScope = mcpScopeName(props.mcpScope);
+
+    // Claude connects as a pre-registered public client with PKCE: it is configured
+    // with the client ID only (ADR 0006).
+    this.claudeClient = this.userPool.addClient('ClaudeClient', {
       generateSecret: false,
       authFlows: { userSrp: true },
       oAuth: {
         flows: { authorizationCodeGrant: true },
-        scopes: [OAuthScope.OPENID, OAuthScope.EMAIL],
-        callbackUrls: [`http://localhost:${String(props.claudeCodeCallbackPort)}/callback`],
+        scopes: [
+          OAuthScope.OPENID,
+          OAuthScope.EMAIL,
+          OAuthScope.resourceServer(resourceServer, mcpServerScope),
+        ],
+        callbackUrls: [...props.claudeCallbackUrls],
       },
       supportedIdentityProviders: [UserPoolClientIdentityProvider.COGNITO],
       preventUserExistenceErrors: true,
       accessTokenValidity: Duration.hours(1),
       idTokenValidity: Duration.hours(1),
       refreshTokenValidity: Duration.days(30),
+      // Claude asks public clients to rotate refresh tokens; the grace period covers retries.
+      refreshTokenRotationGracePeriod: Duration.seconds(10),
     });
 
     // Managed login needs a style for the client; this uses Cognito's default look.
-    new CfnManagedLoginBranding(this, 'ClaudeCodeSignInBranding', {
+    new CfnManagedLoginBranding(this, 'ClaudeSignInBranding', {
       userPoolId: this.userPool.userPoolId,
-      clientId: this.claudeCodeClient.userPoolClientId,
+      clientId: this.claudeClient.userPoolClientId,
       useCognitoProvidedValues: true,
     });
 
     new CfnOutput(this, 'UserPoolId', { value: this.userPool.userPoolId });
-    new CfnOutput(this, 'ClaudeCodeClientId', { value: this.claudeCodeClient.userPoolClientId });
+    new CfnOutput(this, 'ClaudeClientId', { value: this.claudeClient.userPoolClientId });
     new CfnOutput(this, 'SignInBaseUrl', { value: domain.baseUrl() });
   }
 

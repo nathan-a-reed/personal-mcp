@@ -1,6 +1,7 @@
 import { Stage, type StageProps } from 'aws-cdk-lib';
 import type { Construct } from 'constructs';
 import { stackName, stackTags, type EnvironmentName, type PersonalMcpConfig } from '../config.ts';
+import { ApiStack } from '../stacks/api-stack.ts';
 import { AuthStack } from '../stacks/auth-stack.ts';
 
 export interface PersonalMcpStageProps extends StageProps {
@@ -11,6 +12,7 @@ export interface PersonalMcpStageProps extends StageProps {
 /** The application's stacks for one environment. */
 export class PersonalMcpStage extends Stage {
   public readonly auth: AuthStack;
+  public readonly api: ApiStack;
 
   constructor(scope: Construct, id: string, props: PersonalMcpStageProps) {
     super(scope, id, props);
@@ -22,7 +24,19 @@ export class PersonalMcpStage extends Stage {
       tags: stackTags(config, environment),
       terminationProtection: environmentConfig.retainData,
       environmentConfig,
-      claudeCodeCallbackPort: config.claudeCodeCallbackPort,
+      claudeCallbackUrls: config.claudeCallbackUrls,
+      mcpScope: config.mcpScope,
+    });
+
+    this.api = new ApiStack(this, 'Api', {
+      stackName: stackName(environment, 'Api'),
+      tags: stackTags(config, environment),
+      userPoolId: this.auth.userPool.userPoolId,
+      clientId: this.auth.claudeClient.userPoolClientId,
+      requiredScope: this.auth.mcpScope,
+      logRetention: environmentConfig.logRetention,
+      throttle: config.apiThrottle,
+      alarmEmail: config.alarmEmail,
     });
   }
 }

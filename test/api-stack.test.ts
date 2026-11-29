@@ -1,0 +1,103 @@
+import { Match, Template } from 'aws-cdk-lib/assertions';
+import { describe, expect, it } from 'vitest';
+import { loadConfig, type EnvironmentName } from '../lib/config.ts';
+import { addPersonalMcp } from '../lib/personal-mcp-app.ts';
+import { createTestApp, exampleVariables } from './fixtures.ts';
+
+function apiTemplate(environment: EnvironmentName): Template {
+  const stage = addPersonalMcp(createTestApp(), loadConfig(exampleVariables))[environment];
+  if (!stage) {
+    throw new Error(`No ${environment} stage`);
+  }
+  return Template.fromStack(stage.api);
+}
+
+describe('MCP API', () => {
+  const template = apiTemplate('test');
+
+  it('runs the MCP handler on Python 3.15 on arm64', () => {
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      Runtime: 'python3.15',
+      Architectures: ['arm64'],
+      Handler: 'mcp_server.handler.lambda_handler',
+    });
+  });
+
+  it('tells the function which user pool, client, and scope to accept', () => {
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      Environment: {
+        Variables: Match.objectLike({
+          USER_POOL_ID: Match.anyValue(),
+          USER_POOL_CLIENT_ID: Match.anyValue(),
+          REQUIRED_SCOPE: Match.anyValue(),
+        }),
+      },
+    });
+  });
+
+  it('routes only MCP and its protected resource metadata to the function', () => {
+    const routeKeys = Object.values(template.findResources('AWS::ApiGatewayV2::Route')).map(
+      (route) => (route as { Properties: { RouteKey: string } }).Properties.RouteKey,
+    );
+
+    expect(routeKeys.sort()).toEqual(['ANY /mcp', 'GET /.well-known/oauth-protected-resource/mcp']);
+  });
+
+  it('throttles requests and writes access logs without personal data', () => {
+    const stages = Object.values(template.findResources('AWS::ApiGatewayV2::Stage')) as {
+      Properties: {
+        DefaultRouteSettings: { ThrottlingRateLimit: number; ThrottlingBurstLimit: number };
+        AccessLogSettings: { DestinationArn: unknown; Format: string };
+      };
+    }[];
+
+    expect(stages).toHaveLength(1);
+    const [stage] = stages;
+    expect(stage?.Properties.DefaultRouteSettings).toMatchObject({
+      ThrottlingRateLimit: 10,
+      ThrottlingBurstLimit: 20,
+    });
+    expect(stage?.Properties.AccessLogSettings.DestinationArn).toBeDefined();
+    expect(stage?.Properties.AccessLogSettings.Format).not.toMatch(/sourceIp|userAgent/);
+  });
+
+  it('emails alarms for function errors, function throttles, and API server errors', () => {
+    const [topic] = Object.keys(template.findResources('AWS::SNS::Topic'));
+    template.hasResourceProperties('AWS::SNS::Subscription', {
+      Protocol: 'email',
+      Endpoint: exampleVariables.ALARM_EMAIL,
+    });
+    for (const metricName of ['Errors', 'Throttles', '5xx']) {
+      template.hasResourceProperties('AWS::CloudWatch::Alarm', {
+        MetricName: metricName,
+        AlarmActions: [{ Ref: topic }],
+      });
+    }
+  });
+
+  it('accepts alarm notifications only over TLS', () => {
+    template.hasResourceProperties('AWS::SNS::TopicPolicy', {
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Effect: 'Deny',
+            Condition: { Bool: { 'aws:SecureTransport': 'false' } },
+          }),
+        ]),
+      },
+    });
+  });
+});
+
+describe('log retention', () => {
+  it.each([
+    ['test', 30],
+    ['prod', 90],
+  ] as const)('keeps %s logs for %i days', (environment, days) => {
+    const logGroups = Object.values(
+      apiTemplate(environment).findResources('AWS::Logs::LogGroup'),
+    ) as { Properties: { RetentionInDays: number } }[];
+
+    expect(logGroups.map((group) => group.Properties.RetentionInDays)).toEqual([days, days]);
+  });
+});

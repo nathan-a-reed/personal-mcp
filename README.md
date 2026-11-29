@@ -31,10 +31,18 @@ Account IDs come from the environment (`TEST_ACCOUNT_ID`, `PROD_ACCOUNT_ID`), ne
 | Workflow | Runs | Deploys |
 |---|---|---|
 | `CI` | Every pull request | Nothing: format, lint, type check, tests, and `cdk synth`, for the CDK app and the functions |
-| `Deploy test` | Every push to `main` | `PersonalMcp-Test-*` to the test account |
-| `Deploy prod` | Started manually from `main` | `PersonalMcp-Prod-*` to the prod account |
+| `Deploy test` | Every push to `main` | `PersonalMcp-Test-*` to the test account, then a smoke test |
+| `Deploy prod` | Started manually from `main` | `PersonalMcp-Prod-*` to the prod account, then a smoke test |
 
 Workflows authenticate through OIDC roles from `aws-foundation`; no AWS keys are stored in GitHub ([ADR 0002](docs/adr/0002-deploy-from-github-actions.md)).
+
+## Connect Claude
+
+1. Find `McpUrl` in the `PersonalMcp-<Stage>-Api` stack outputs and `ClaudeClientId` in the `PersonalMcp-<Stage>-Auth` outputs.
+2. In Claude, add a custom connector with that URL. Under the OAuth client settings, use your own client: enter the client ID and leave the secret blank.
+3. Sign in, register an authenticator app on first sign-in, and call the `whoami` tool.
+
+Sign-up is closed until the allowlist is in place, so an administrator creates accounts with `aws cognito-idp admin-create-user`.
 
 ## Key decisions
 
@@ -42,6 +50,7 @@ Workflows authenticate through OIDC roles from `aws-foundation`; no AWS keys are
 - [ADR 0003](docs/adr/0003-cognito-user-authentication.md): Cognito user pool with required MFA, threat protection, and a public PKCE client for Claude Code
 - [ADR 0004](docs/adr/0004-serve-mcp-from-lambda.md): serve MCP from Lambda with the official Python SDK, stateless, behind Mangum
 - [ADR 0005](docs/adr/0005-validate-cognito-tokens-in-the-function.md): validate Cognito access tokens in the function, so clients get the sign-in challenge MCP requires
+- [ADR 0006](docs/adr/0006-claude-connector-client.md): register Claude's hosted apps as a public client with a scope that marks MCP tokens
 
 ## Standards
 

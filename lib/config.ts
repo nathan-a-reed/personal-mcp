@@ -1,3 +1,5 @@
+import { RetentionDays } from 'aws-cdk-lib/aws-logs';
+
 export type EnvironmentName = 'test' | 'prod';
 
 /** Who sends the user pool's verification and recovery email. */
@@ -18,6 +20,13 @@ export interface EnvironmentConfig {
   readonly userPoolEmail: UserPoolEmailConfig;
   /** Prefix of the Cognito domain that serves the sign-in pages. Unique per region. */
   readonly authDomainPrefix: string;
+  readonly logRetention: RetentionDays;
+}
+
+/** The OAuth scope MCP clients request; Cognito names it `<resourceServerId>/<scopeName>`. */
+export interface McpScopeConfig {
+  readonly resourceServerId: string;
+  readonly scopeName: string;
 }
 
 export interface PersonalMcpConfig {
@@ -33,11 +42,13 @@ export interface PersonalMcpConfig {
    */
   readonly accounts: Readonly<Partial<Record<EnvironmentName, string>>>;
   readonly environments: Readonly<Record<EnvironmentName, EnvironmentConfig>>;
-  /**
-   * Port of Claude Code's local OAuth callback (`claude mcp add --callback-port`).
-   * Cognito matches callback URLs exactly, so the port is fixed.
-   */
-  readonly claudeCodeCallbackPort: number;
+  /** OAuth callback URLs of Claude's hosted apps (web, desktop, and mobile). */
+  readonly claudeCallbackUrls: readonly string[];
+  readonly mcpScope: McpScopeConfig;
+  /** Steady-state requests per second and burst allowed by API Gateway. */
+  readonly apiThrottle: { readonly rateLimit: number; readonly burstLimit: number };
+  /** Address that receives alarm notifications, from `ALARM_EMAIL`. Personal data, kept out of source. */
+  readonly alarmEmail: string;
 }
 
 export const accountIdVariables: Readonly<Record<EnvironmentName, string>> = {
@@ -53,6 +64,20 @@ const stageNames: Readonly<Record<EnvironmentName, string>> = {
 };
 
 type Variables = Readonly<Record<string, string | undefined>>;
+
+function readAlarmEmail(variables: Variables, needed: boolean): string {
+  const value = variables.ALARM_EMAIL?.trim() ?? '';
+  if (!value) {
+    if (needed) {
+      throw new Error('ALARM_EMAIL must be set to synthesize an environment.');
+    }
+    return '';
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+    throw new Error('ALARM_EMAIL must be an email address.');
+  }
+  return value;
+}
 
 function readAccountId(variables: Variables, name: string): string | undefined {
   const value = variables[name]?.trim();
@@ -90,6 +115,7 @@ export function loadConfig(variables: Variables): PersonalMcpConfig {
         // The Cognito sender is limited to a few emails a day, which is enough for testing.
         userPoolEmail: { sender: 'cognito' },
         authDomainPrefix: 'personal-mcp-test',
+        logRetention: RetentionDays.ONE_MONTH,
       },
       prod: {
         retainData: true,
@@ -99,10 +125,23 @@ export function loadConfig(variables: Variables): PersonalMcpConfig {
           identityArnParameter: '/foundation/ses/identity-arn',
         },
         authDomainPrefix: 'personal-mcp-prod',
+        logRetention: RetentionDays.THREE_MONTHS,
       },
     },
-    claudeCodeCallbackPort: 33418,
+    claudeCallbackUrls: [
+      'https://claude.ai/api/mcp/auth_callback',
+      // Anthropic asks connectors to also allow this URL, which may replace the first.
+      'https://claude.com/api/mcp/auth_callback',
+    ],
+    mcpScope: { resourceServerId: 'personal-mcp', scopeName: 'mcp' },
+    apiThrottle: { rateLimit: 10, burstLimit: 20 },
+    alarmEmail: readAlarmEmail(variables, Object.keys(accounts).length > 0),
   };
+}
+
+/** The scope string in tokens and protected resource metadata, for example `personal-mcp/mcp`. */
+export function mcpScopeName(scope: McpScopeConfig): string {
+  return `${scope.resourceServerId}/${scope.scopeName}`;
 }
 
 /** Construct ID of the environment's stage, which is also its stack name segment. */

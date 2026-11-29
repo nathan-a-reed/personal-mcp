@@ -1,0 +1,153 @@
+import { fileURLToPath } from 'node:url';
+import { CfnOutput, Duration, Stack, Validations, type StackProps } from 'aws-cdk-lib';
+import { AccessLogFormat } from 'aws-cdk-lib/aws-apigateway';
+import {
+  HttpApi,
+  HttpMethod,
+  HttpStage,
+  LogGroupLogDestination,
+} from 'aws-cdk-lib/aws-apigatewayv2';
+import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
+import {
+  Alarm,
+  ComparisonOperator,
+  TreatMissingData,
+  type IMetric,
+} from 'aws-cdk-lib/aws-cloudwatch';
+import { SnsAction } from 'aws-cdk-lib/aws-cloudwatch-actions';
+import { Architecture, Function as LambdaFunction, Runtime } from 'aws-cdk-lib/aws-lambda';
+import { LogGroup, type RetentionDays } from 'aws-cdk-lib/aws-logs';
+import { Topic } from 'aws-cdk-lib/aws-sns';
+import { EmailSubscription } from 'aws-cdk-lib/aws-sns-subscriptions';
+import type { Construct } from 'constructs';
+import { pythonFunctionCode } from '../constructs/python-function-code.ts';
+
+const functionsDir = fileURLToPath(new URL('../../functions', import.meta.url));
+
+export interface ApiStackProps extends StackProps {
+  readonly userPoolId: string;
+  readonly clientId: string;
+  /** Scope a token must grant, for example `personal-mcp/mcp`. */
+  readonly requiredScope: string;
+  readonly logRetention: RetentionDays;
+  readonly throttle: { readonly rateLimit: number; readonly burstLimit: number };
+  readonly alarmEmail: string;
+}
+
+/** The MCP server: an HTTP API in front of the MCP function. Stateless. */
+export class ApiStack extends Stack {
+  public readonly api: HttpApi;
+  public readonly mcpFunction: LambdaFunction;
+  public readonly alarmTopic: Topic;
+
+  constructor(scope: Construct, id: string, props: ApiStackProps) {
+    super(scope, id, props);
+
+    this.mcpFunction = new LambdaFunction(this, 'McpFunction', {
+      runtime: Runtime.PYTHON_3_15,
+      architecture: Architecture.ARM_64,
+      handler: 'mcp_server.handler.lambda_handler',
+      code: pythonFunctionCode(functionsDir, Runtime.PYTHON_3_15),
+      // Starting point; size by measured duration and memory once it serves real traffic.
+      memorySize: 512,
+      timeout: Duration.seconds(15),
+      environment: {
+        USER_POOL_ID: props.userPoolId,
+        USER_POOL_CLIENT_ID: props.clientId,
+        REQUIRED_SCOPE: props.requiredScope,
+        POWERTOOLS_SERVICE_NAME: 'personal-mcp',
+      },
+      logGroup: new LogGroup(this, 'McpFunctionLogs', { retention: props.logRetention }),
+    });
+    Validations.of(this.mcpFunction.role ?? this.mcpFunction).acknowledge({
+      id: 'AwsSolutions::AwsSolutions-IAM4',
+      reason:
+        'AWSLambdaBasicExecutionRole only lets the function write its own logs; the function calls no AWS APIs.',
+    });
+
+    this.api = new HttpApi(this, 'McpApi', {
+      description: 'personal-mcp MCP server',
+      createDefaultStage: false,
+    });
+    const integration = new HttpLambdaIntegration('McpIntegration', this.mcpFunction);
+    // Only MCP and its metadata reach the function; any other path is answered by API Gateway.
+    const routes = [
+      ...this.api.addRoutes({ path: '/mcp', methods: [HttpMethod.ANY], integration }),
+      ...this.api.addRoutes({
+        path: '/.well-known/oauth-protected-resource/mcp',
+        methods: [HttpMethod.GET],
+        integration,
+      }),
+    ];
+    for (const route of routes) {
+      Validations.of(route).acknowledge({
+        id: 'AwsSolutions::AwsSolutions-APIG4',
+        reason:
+          'The function validates Cognito access tokens itself, so a 401 can carry the resource_metadata challenge MCP clients need (ADR 0005).',
+      });
+    }
+
+    const accessLogs = new LogGroup(this, 'McpApiAccessLogs', { retention: props.logRetention });
+    new HttpStage(this, 'DefaultStage', {
+      httpApi: this.api,
+      stageName: '$default',
+      autoDeploy: true,
+      throttle: props.throttle,
+      accessLogSettings: {
+        destination: new LogGroupLogDestination(accessLogs),
+        // No source IP or user agent: logs never hold personal data.
+        format: AccessLogFormat.custom(
+          JSON.stringify({
+            requestId: '$context.requestId',
+            requestTime: '$context.requestTimeEpoch',
+            method: '$context.httpMethod',
+            path: '$context.path',
+            status: '$context.status',
+            latency: '$context.responseLatency',
+            integrationError: '$context.integrationErrorMessage',
+          }),
+        ),
+      },
+    });
+
+    this.alarmTopic = new Topic(this, 'AlarmTopic', { enforceSSL: true });
+    this.alarmTopic.addSubscription(new EmailSubscription(props.alarmEmail));
+    Validations.of(this.alarmTopic).acknowledge({
+      id: 'AwsSolutions::AwsSolutions-SNS2',
+      reason:
+        'CloudWatch alarms cannot publish to a topic encrypted with the AWS managed key, and alarm notifications hold no sensitive data.',
+    });
+    const alarmAction = new SnsAction(this.alarmTopic);
+    const alarm = (alarmId: string, metric: IMetric, description: string): void => {
+      new Alarm(this, alarmId, {
+        metric,
+        threshold: 1,
+        evaluationPeriods: 1,
+        comparisonOperator: ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+        treatMissingData: TreatMissingData.NOT_BREACHING,
+        alarmDescription: description,
+      }).addAlarmAction(alarmAction);
+    };
+    const period = Duration.minutes(5);
+    alarm(
+      'McpFunctionErrors',
+      this.mcpFunction.metricErrors({ period }),
+      'The MCP function raised an error.',
+    );
+    alarm(
+      'McpFunctionThrottles',
+      this.mcpFunction.metricThrottles({ period }),
+      'Lambda throttled the MCP function.',
+    );
+    alarm(
+      'McpApiServerErrors',
+      this.api.metricServerError({ period }),
+      'The MCP API returned a 5xx response.',
+    );
+
+    new CfnOutput(this, 'McpUrl', {
+      description: 'URL to add as a Claude connector',
+      value: `${this.api.apiEndpoint}/mcp`,
+    });
+  }
+}

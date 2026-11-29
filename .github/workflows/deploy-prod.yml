@@ -32,9 +32,18 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          working-directory: functions
+          enable-cache: true
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: us-east-1
           allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
-      - run: npx cdk deploy 'Prod/*' --require-approval never
+      - run: npx cdk deploy 'Prod/*' --require-approval never --outputs-file cdk-outputs.json
+        env:
+          # A secret, not a variable, so the address is masked in the public logs.
+          ALARM_EMAIL: ${{ secrets.ALARM_EMAIL }}
+      - name: Smoke test
+        run: node scripts/smoke-test.ts "$(jq -r '."PersonalMcp-Prod-Api".McpUrl' cdk-outputs.json)"
