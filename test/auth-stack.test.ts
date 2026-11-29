@@ -105,6 +105,27 @@ describe.each(environments)('user pool in %s', (environment) => {
     });
   });
 
+  it('serves the sign-in pages on the custom domain under the API domain', () => {
+    const [zoneName] = Object.keys(
+      template.findParameters('*', { Default: '/foundation/dns/zone-name' }),
+    );
+    const signInHost = { 'Fn::Join': ['', ['auth.personal-mcp.', { Ref: zoneName }]] };
+
+    template.resourceCountIs('AWS::Cognito::UserPoolDomain', 1);
+    template.hasResourceProperties('AWS::Cognito::UserPoolDomain', {
+      Domain: signInHost,
+      CustomDomainConfig: { CertificateArn: Match.anyValue() },
+    });
+    const [domain] = Object.keys(template.findResources('AWS::Cognito::UserPoolDomain'));
+    template.hasResourceProperties('AWS::Route53::RecordSet', {
+      Name: { 'Fn::Join': ['', ['auth.personal-mcp.', { Ref: zoneName }, '.']] },
+      Type: 'A',
+      AliasTarget: Match.objectLike({
+        DNSName: { 'Fn::GetAtt': [domain, 'CloudFrontDistribution'] },
+      }),
+    });
+  });
+
   it('rotates refresh tokens', () => {
     template.hasResourceProperties('AWS::Cognito::UserPoolClient', {
       RefreshTokenRotation: Match.objectLike({ Feature: 'ENABLED' }),

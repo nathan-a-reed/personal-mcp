@@ -18,9 +18,23 @@ export interface EnvironmentConfig {
   /** Keep stateful resources if their stack is deleted. */
   readonly retainData: boolean;
   readonly userPoolEmail: UserPoolEmailConfig;
-  /** Prefix of the Cognito domain that serves the sign-in pages. Unique per region. */
-  readonly authDomainPrefix: string;
   readonly logRetention: RetentionDays;
+}
+
+/** Foundation SSM parameters that describe the account's hosted zone. */
+export interface HostedZoneParameters {
+  readonly zoneId: string;
+  readonly zoneName: string;
+}
+
+/**
+ * Where the application is served, relative to the account's hosted zone:
+ * the API at `<apiLabel>.<zone>` and the sign-in pages at `<signInLabel>.<apiLabel>.<zone>`.
+ */
+export interface DomainConfig {
+  readonly zoneParameters: HostedZoneParameters;
+  readonly apiLabel: string;
+  readonly signInLabel: string;
 }
 
 /** The OAuth scope MCP clients request; Cognito names it `<resourceServerId>/<scopeName>`. */
@@ -42,6 +56,7 @@ export interface PersonalMcpConfig {
    */
   readonly accounts: Readonly<Partial<Record<EnvironmentName, string>>>;
   readonly environments: Readonly<Record<EnvironmentName, EnvironmentConfig>>;
+  readonly domain: DomainConfig;
   /** OAuth callback URLs of Claude's hosted apps (web, desktop, and mobile). */
   readonly claudeCallbackUrls: readonly string[];
   readonly mcpScope: McpScopeConfig;
@@ -143,7 +158,6 @@ export function loadConfig(variables: Variables): PersonalMcpConfig {
         retainData: false,
         // The Cognito sender is limited to a few emails a day, which is enough for testing.
         userPoolEmail: { sender: 'cognito' },
-        authDomainPrefix: 'personal-mcp-test',
         logRetention: RetentionDays.ONE_MONTH,
       },
       prod: {
@@ -153,9 +167,16 @@ export function loadConfig(variables: Variables): PersonalMcpConfig {
           fromAddress: 'noreply@nathanreed.dev',
           identityArnParameter: '/foundation/ses/identity-arn',
         },
-        authDomainPrefix: 'personal-mcp-prod',
         logRetention: RetentionDays.THREE_MONTHS,
       },
+    },
+    domain: {
+      zoneParameters: {
+        zoneId: '/foundation/dns/zone-id',
+        zoneName: '/foundation/dns/zone-name',
+      },
+      apiLabel: 'personal-mcp',
+      signInLabel: 'auth',
     },
     claudeCallbackUrls: [
       'https://claude.ai/api/mcp/auth_callback',

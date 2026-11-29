@@ -2,7 +2,7 @@
 
 A remote MCP server that gives Claude Code extra tools for coding work. It runs serverless on AWS, supports multiple users, and signs users in through Cognito.
 
-**Status:** planning. Application code is added in upcoming changes.
+**Status:** in development. The server is deployed to test and prod with Cognito sign-in and a `whoami` test tool; the features below are planned.
 
 ## Features
 
@@ -38,7 +38,7 @@ Workflows authenticate through OIDC roles from `aws-foundation`; no AWS keys are
 
 ## Connect Claude
 
-1. Find `McpUrl` in the `PersonalMcp-<Stage>-Api` stack outputs and `ClaudeClientId` in the `PersonalMcp-<Stage>-Auth` outputs.
+1. Find `McpUrl` in the `PersonalMcp-<Stage>-Api` stack outputs (`https://personal-mcp.nathanreed.dev/mcp` in prod, `https://personal-mcp.test.nathanreed.dev/mcp` in test) and `ClaudeClientId` in the `PersonalMcp-<Stage>-Auth` outputs.
 2. In Claude, add a custom connector with that URL. Under the OAuth client settings, use your own client: enter the client ID and leave the secret blank.
 3. Sign in, register an authenticator app on first sign-in, and call the `whoami` tool.
 
@@ -51,7 +51,7 @@ Only addresses on the sign-up allowlist can create an account ([ADR 0008](docs/a
 - [ADR 0004](docs/adr/0004-serve-mcp-from-lambda.md): serve MCP from Lambda with the official Python SDK, stateless, behind Mangum
 - [ADR 0005](docs/adr/0005-validate-cognito-tokens-in-the-function.md): validate Cognito access tokens in the function, so clients get the sign-in challenge MCP requires
 - [ADR 0006](docs/adr/0006-claude-connector-client.md): register Claude's hosted apps as a public client with a scope that marks MCP tokens
-- [ADR 0008](docs/adr/0008-sign-up-allowlist.md): limit self sign-up to an allowlist with a Pre sign-up trigger
+- [ADR 0007](docs/adr/0007-custom-domains.md): serve the API and sign-in pages on custom domains in the foundation's hosted zone
 
 ## Standards
 

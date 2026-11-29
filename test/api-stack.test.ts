@@ -43,6 +43,17 @@ describe('MCP API', () => {
     expect(routeKeys.sort()).toEqual(['ANY /mcp', 'GET /.well-known/oauth-protected-resource/mcp']);
   });
 
+  it('is reachable only through the custom domain', () => {
+    template.hasResourceProperties('AWS::ApiGatewayV2::Api', { DisableExecuteApiEndpoint: true });
+    template.hasResourceProperties('AWS::ApiGatewayV2::ApiMapping', {
+      DomainName: Match.anyValue(),
+      Stage: '$default',
+    });
+    template.hasOutput('McpUrl', {
+      Value: { 'Fn::Join': ['', ['https://', Match.anyValue(), '/mcp']] },
+    });
+  });
+
   it('throttles requests and writes access logs without personal data', () => {
     const stages = Object.values(template.findResources('AWS::ApiGatewayV2::Stage')) as {
       Properties: {

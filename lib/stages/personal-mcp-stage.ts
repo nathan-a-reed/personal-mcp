@@ -3,6 +3,7 @@ import type { Construct } from 'constructs';
 import { stackName, stackTags, type EnvironmentName, type PersonalMcpConfig } from '../config.ts';
 import { ApiStack } from '../stacks/api-stack.ts';
 import { AuthStack } from '../stacks/auth-stack.ts';
+import { DomainStack } from '../stacks/domain-stack.ts';
 
 export interface PersonalMcpStageProps extends StageProps {
   readonly environment: EnvironmentName;
@@ -11,6 +12,7 @@ export interface PersonalMcpStageProps extends StageProps {
 
 /** The application's stacks for one environment. */
 export class PersonalMcpStage extends Stage {
+  public readonly domain: DomainStack;
   public readonly auth: AuthStack;
   public readonly api: ApiStack;
 
@@ -19,19 +21,32 @@ export class PersonalMcpStage extends Stage {
     const { environment, config } = props;
     const environmentConfig = config.environments[environment];
 
+    this.domain = new DomainStack(this, 'Domain', {
+      stackName: stackName(environment, 'Domain'),
+      tags: stackTags(config, environment),
+      domain: config.domain,
+    });
+
     this.auth = new AuthStack(this, 'Auth', {
       stackName: stackName(environment, 'Auth'),
       tags: stackTags(config, environment),
       terminationProtection: environmentConfig.retainData,
       environmentConfig,
+      domain: config.domain,
+      certificate: this.domain.certificate,
       claudeCallbackUrls: config.claudeCallbackUrls,
       mcpScope: config.mcpScope,
       signUpAllowlist: config.signUpAllowlist,
     });
+    this.auth.addStackDependency(
+      this.domain,
+      'the sign-in domain needs its parent domain to resolve',
+    );
 
     this.api = new ApiStack(this, 'Api', {
       stackName: stackName(environment, 'Api'),
       tags: stackTags(config, environment),
+      domainName: this.domain.apiDomainName,
       userPoolId: this.auth.userPool.userPoolId,
       clientId: this.auth.claudeClient.userPoolClientId,
       requiredScope: this.auth.mcpScope,
