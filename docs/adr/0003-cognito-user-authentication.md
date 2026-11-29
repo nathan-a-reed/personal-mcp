@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. The callback URL and client description are superseded by [ADR 0006](0006-claude-connector-client.md).
+Accepted. The callback URL and client description are superseded by [ADR 0006](0006-claude-connector-client.md), and the sign-in domain by [ADR 0007](0007-custom-domains.md).
 
 ## Context
 

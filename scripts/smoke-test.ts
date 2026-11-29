@@ -14,7 +14,25 @@ if (!mcpUrl) {
 const metadataUrl = new URL('/.well-known/oauth-protected-resource/mcp', mcpUrl).toString();
 const failures: string[] = [];
 
-const metadataResponse = await fetch(metadataUrl);
+// A newly created record can take a moment to resolve, so network errors are retried;
+// any HTTP response is final.
+const attempts = 8;
+const retryDelayMs = 15_000;
+async function fetchWhenReachable(url: string, init?: RequestInit): Promise<Response> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await fetch(url, init);
+    } catch (error) {
+      if (attempt === attempts) {
+        throw error;
+      }
+      console.log(`${url} is not reachable yet (attempt ${String(attempt)}); retrying.`);
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+    }
+  }
+}
+
+const metadataResponse = await fetchWhenReachable(metadataUrl);
 if (metadataResponse.status !== 200) {
   failures.push(`GET ${metadataUrl} returned ${String(metadataResponse.status)}, not 200.`);
 } else {
@@ -24,7 +42,7 @@ if (metadataResponse.status !== 200) {
   }
 }
 
-const challenge = await fetch(mcpUrl, {
+const challenge = await fetchWhenReachable(mcpUrl, {
   method: 'POST',
   headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
   body: JSON.stringify({

@@ -38,7 +38,7 @@ Issue types: Epic, Story, Task, Bug, Subtask
 - Functions: Python 3.15 on AWS Lambda; the MCP server uses the official MCP Python SDK in stateless JSON mode behind Mangum ([ADR 0004](docs/adr/0004-serve-mcp-from-lambda.md)) and validates Cognito access tokens itself ([ADR 0005](docs/adr/0005-validate-cognito-tokens-in-the-function.md))
 - Testing: Vitest and CDK assertion tests; pytest for functions
 - CI/CD: GitHub Actions with OIDC; test on merge, prod by a manual run ([ADR 0002](docs/adr/0002-deploy-from-github-actions.md))
-- API: API Gateway HTTP API in front of the MCP function, with throttling, access logs, and alarms
+- API: API Gateway HTTP API in front of the MCP function, with throttling, access logs, and alarms, served only on its custom domain ([ADR 0007](docs/adr/0007-custom-domains.md))
 
 ## Commands
 
@@ -72,8 +72,8 @@ bin/app.ts                 Entry point
 lib/config.ts              Typed configuration; account IDs from TEST_ACCOUNT_ID and PROD_ACCOUNT_ID
 lib/personal-mcp-app.ts    Adds a stage for each environment that has an account ID
 lib/stages/                Stage for each environment
-lib/stacks/                `AuthStack` (stateful): user pool, MCP scope, Claude client; `ApiStack` (stateless): MCP function, HTTP API, alarms
-lib/constructs/            `pythonFunctionCode()`: bundles a uv project's `src/` and locked arm64 wheels
+lib/stacks/                `DomainStack` (stateless): certificate, API domain name and record; `AuthStack` (stateful): user pool, sign-in domain, MCP scope, Claude client; `ApiStack` (stateless): MCP function, HTTP API, alarms
+lib/constructs/            `pythonFunctionCode()`: bundles a uv project's `src/` and locked arm64 wheels; `accountHostedZone()`: the foundation zone from SSM
 scripts/smoke-test.ts      Run by the deploy workflows after each deploy
 test/                      Tests
 functions/src/mcp_server/  MCP server Lambda: handler.py (entry), server.py, tools.py, token_verifier.py
@@ -82,12 +82,12 @@ docs/adr/                  Architecture decision records
 docs/standards/            Synced from engineering-standards
 ```
 
-Stacks: `PersonalMcp-Test-Auth` (construct path `Test/Auth`), `PersonalMcp-Test-Api` (`Test/Api`), and the same for `Prod`. `Api` reads the user pool and client IDs from `Auth` through stack references within the stage.
+Stacks: `PersonalMcp-Test-Domain` (construct path `Test/Domain`), `PersonalMcp-Test-Auth` (`Test/Auth`), `PersonalMcp-Test-Api` (`Test/Api`), and the same for `Prod`, deployed in that order. `Auth` takes the certificate from `Domain`, and Cognito creates the sign-in domain only once `Domain`'s API record resolves. `Api` reads the domain name from `Domain` and the user pool and client IDs from `Auth` through stack references within the stage.
 
 Rules:
 
 - Environment differences live in `environments` in `lib/config.ts`, never in stage-name checks.
-- Shared resources from `aws-foundation` are read from `/foundation/` SSM parameters at deploy time, as the user pool's SES identity is.
+- Shared resources from `aws-foundation` are read from `/foundation/` SSM parameters at deploy time, as the user pool's SES identity and the hosted zone are. The zone name is a token, so Route 53 records are named relative to the zone.
 - Stack names come from `stackName()` and tags from `stackTags()` in `lib/config.ts`.
 - The MCP server is stateless and builds its app per invocation (ADR 0004). Keep settings and the token verifier at module scope.
 - Tools get the user ID from `current_user_id()` in `tools.py`, never from an argument.
@@ -122,7 +122,7 @@ Deployment targets are GitHub environment variables; the alarm address is a secr
 | `AWS_DEPLOY_ROLE_ARN` | `test`, `prod` | Role assumed through OIDC |
 | `ALARM_EMAIL` (secret) | `test`, `prod` | Alarm notifications; synthesizing any environment fails without it |
 
-The prod stage also needs `/foundation/ses/identity-arn` in the prod account. Never commit `.env`.
+Each stage needs `/foundation/dns/zone-id` and `/foundation/dns/zone-name` in its account, and the prod stage also needs `/foundation/ses/identity-arn`. Never commit `.env`.
 
 ## Pull requests
 

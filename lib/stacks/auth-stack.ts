@@ -14,17 +14,25 @@ import {
   UserPoolEmail,
   type CfnUserPool,
 } from 'aws-cdk-lib/aws-cognito';
+import type { ICertificate } from 'aws-cdk-lib/aws-certificatemanager';
+import { ARecord, RecordTarget } from 'aws-cdk-lib/aws-route53';
+import { UserPoolDomainTarget } from 'aws-cdk-lib/aws-route53-targets';
 import { StringParameter } from 'aws-cdk-lib/aws-ssm';
 import type { Construct } from 'constructs';
 import {
   mcpScopeName,
+  type DomainConfig,
   type EnvironmentConfig,
   type McpScopeConfig,
   type UserPoolEmailConfig,
 } from '../config.ts';
+import { accountHostedZone } from '../constructs/account-hosted-zone.ts';
 
 export interface AuthStackProps extends StackProps {
   readonly environmentConfig: EnvironmentConfig;
+  readonly domain: DomainConfig;
+  /** Must cover the sign-in domain. */
+  readonly certificate: ICertificate;
   readonly claudeCallbackUrls: readonly string[];
   readonly mcpScope: McpScopeConfig;
 }
@@ -38,7 +46,7 @@ export class AuthStack extends Stack {
 
   constructor(scope: Construct, id: string, props: AuthStackProps) {
     super(scope, id, props);
-    const { retainData, userPoolEmail, authDomainPrefix } = props.environmentConfig;
+    const { retainData, userPoolEmail } = props.environmentConfig;
 
     this.userPool = new UserPool(this, 'UserPool', {
       // Accounts are created by an administrator until sign-up is limited to an allowlist.
@@ -76,9 +84,21 @@ export class AuthStack extends Stack {
       );
     }
 
+    const { apiLabel, signInLabel, zoneParameters } = props.domain;
+    const zone = accountHostedZone(this, 'Zone', zoneParameters);
+    const signInRecordName = `${signInLabel}.${apiLabel}`;
+    // Cognito creates this domain only if its parent, the API domain, already resolves (ADR 0007).
     const domain = this.userPool.addDomain('SignInDomain', {
-      cognitoDomain: { domainPrefix: authDomainPrefix },
+      customDomain: {
+        domainName: `${signInRecordName}.${zone.zoneName}`,
+        certificate: props.certificate,
+      },
       managedLoginVersion: ManagedLoginVersion.NEWER_MANAGED_LOGIN,
+    });
+    new ARecord(this, 'SignInRecord', {
+      zone,
+      recordName: signInRecordName,
+      target: RecordTarget.fromAlias(new UserPoolDomainTarget(domain)),
     });
 
     // Cognito access tokens have no audience, so a scope on a resource server marks
