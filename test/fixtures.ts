@@ -10,6 +10,7 @@ export const exampleAccounts = {
 export const exampleVariables = {
   TEST_ACCOUNT_ID: exampleAccounts.test,
   PROD_ACCOUNT_ID: exampleAccounts.prod,
+  ALARM_EMAIL: 'alarms@example.com',
 };
 
 const cdkJson = JSON.parse(readFileSync(new URL('../cdk.json', import.meta.url), 'utf8')) as {
@@ -24,6 +25,7 @@ export function createTestApp(props: AppProps = {}): App {
   return new App({
     analyticsReporting: true,
     ...props,
-    context: { ...cdkJson.context, ...props.context },
+    // An empty list skips asset bundling, so tests do not install Python dependencies.
+    context: { ...cdkJson.context, 'aws:cdk:bundling-stacks': [], ...props.context },
   });
 }

@@ -34,11 +34,11 @@ Issue types: Epic, Story, Task, Bug, Subtask
 ## Tech stack
 
 - Infrastructure: AWS CDK in TypeScript, strict mode
-- Auth: Cognito user pool with a public app client for Claude Code ([ADR 0003](docs/adr/0003-cognito-user-authentication.md))
+- Auth: Cognito user pool with a public app client for Claude's hosted apps ([ADR 0003](docs/adr/0003-cognito-user-authentication.md), [ADR 0006](docs/adr/0006-claude-connector-client.md))
 - Functions: Python 3.15 on AWS Lambda; the MCP server uses the official MCP Python SDK in stateless JSON mode behind Mangum ([ADR 0004](docs/adr/0004-serve-mcp-from-lambda.md)) and validates Cognito access tokens itself ([ADR 0005](docs/adr/0005-validate-cognito-tokens-in-the-function.md))
 - Testing: Vitest and CDK assertion tests; pytest for functions
 - CI/CD: GitHub Actions with OIDC; test on merge, prod by a manual run ([ADR 0002](docs/adr/0002-deploy-from-github-actions.md))
-- Planned: an API Gateway HTTP API in front of the MCP function
+- API: API Gateway HTTP API in front of the MCP function, with throttling, access logs, and alarms
 
 ## Commands
 
@@ -51,7 +51,8 @@ Node.js 24 runs the TypeScript directly through type stripping; there is no buil
 | `npm run lint` | ESLint |
 | `npm run typecheck` | `tsc` type check (no emit) |
 | `npm test` | Vitest tests |
-| `npm run synth` | `cdk synth` with cdk-nag; needs account IDs, for example `TEST_ACCOUNT_ID=444455556666 PROD_ACCOUNT_ID=777788889999` |
+| `npm run synth` | `cdk synth` with cdk-nag; bundles the functions with uv; needs `TEST_ACCOUNT_ID=444455556666 PROD_ACCOUNT_ID=777788889999 ALARM_EMAIL=alarms@example.com` or similar |
+| `node scripts/smoke-test.ts <mcp-url>` | Checks a deployed API's metadata and 401 challenge |
 
 Functions, from `functions/` (uv installs the Python version in `.python-version`):
 
@@ -71,7 +72,9 @@ bin/app.ts                 Entry point
 lib/config.ts              Typed configuration; account IDs from TEST_ACCOUNT_ID and PROD_ACCOUNT_ID
 lib/personal-mcp-app.ts    Adds a stage for each environment that has an account ID
 lib/stages/                Stage for each environment
-lib/stacks/                Stacks; `AuthStack` (`PersonalMcp-<Stage>-Auth`, stateful) holds the user pool
+lib/stacks/                `AuthStack` (stateful): user pool, MCP scope, Claude client; `ApiStack` (stateless): MCP function, HTTP API, alarms
+lib/constructs/            `pythonFunctionCode()`: bundles a uv project's `src/` and locked arm64 wheels
+scripts/smoke-test.ts      Run by the deploy workflows after each deploy
 test/                      Tests
 functions/src/mcp_server/  MCP server Lambda: handler.py (entry), server.py, tools.py, token_verifier.py
 functions/tests/           pytest; fixtures/events/ holds sample API Gateway events
@@ -79,7 +82,7 @@ docs/adr/                  Architecture decision records
 docs/standards/            Synced from engineering-standards
 ```
 
-Stacks: `PersonalMcp-Test-Auth` (construct path `Test/Auth`), `PersonalMcp-Prod-Auth` (`Prod/Auth`).
+Stacks: `PersonalMcp-Test-Auth` (construct path `Test/Auth`), `PersonalMcp-Test-Api` (`Test/Api`), and the same for `Prod`. `Api` reads the user pool and client IDs from `Auth` through stack references within the stage.
 
 Rules:
 
@@ -90,7 +93,7 @@ Rules:
 - Tools get the user ID from `current_user_id()` in `tools.py`, never from an argument.
 - Use erasable TypeScript only (no enums, namespaces, or parameter properties); relative imports end in `.ts`.
 - cdk-nag v3 runs as a policy validation plugin on the app. Acknowledge findings on the specific resource with `Validations.of(resource).acknowledge({ id: 'AwsSolutions::AwsSolutions-<rule>', reason })`.
-- Tests build apps with `createTestApp()` from `test/fixtures.ts`, which loads the `cdk.json` feature flags so tests match `cdk synth`.
+- Tests build apps with `createTestApp()` from `test/fixtures.ts`, which loads the `cdk.json` feature flags so tests match `cdk synth` and skips asset bundling.
 
 - Shared AWS resources come from `aws-foundation` through the SSM contract in `docs/standards/aws.md`. Do not create or change them here.
 - This repository owns its users, authentication, and data stores.
@@ -111,12 +114,13 @@ Rules:
 
 ## Configuration and secrets
 
-Deployment targets are GitHub environment variables; there are no secrets yet:
+Deployment targets are GitHub environment variables; the alarm address is a secret because workflow logs are public:
 
 | Variable | Environments | Purpose |
 |---|---|---|
 | `AWS_ACCOUNT_ID` | `test`, `prod` | Target account |
 | `AWS_DEPLOY_ROLE_ARN` | `test`, `prod` | Role assumed through OIDC |
+| `ALARM_EMAIL` (secret) | `test`, `prod` | Alarm notifications; synthesizing any environment fails without it |
 
 The prod stage also needs `/foundation/ses/identity-arn` in the prod account. Never commit `.env`.
 

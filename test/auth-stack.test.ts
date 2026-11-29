@@ -38,13 +38,37 @@ describe.each(environments)('user pool in %s', (environment) => {
     });
   });
 
-  it('gives Claude Code a public client that signs in only through the authorization code flow', () => {
+  it('gives Claude a public client that signs in only through the authorization code flow', () => {
     template.hasResourceProperties('AWS::Cognito::UserPoolClient', {
       GenerateSecret: false,
       AllowedOAuthFlows: ['code'],
       AllowedOAuthFlowsUserPoolClient: true,
-      CallbackURLs: ['http://localhost:33418/callback'],
+      CallbackURLs: [
+        'https://claude.ai/api/mcp/auth_callback',
+        'https://claude.com/api/mcp/auth_callback',
+      ],
       SupportedIdentityProviders: ['COGNITO'],
+    });
+  });
+
+  it('lets the Claude client request the MCP scope', () => {
+    template.hasResourceProperties('AWS::Cognito::UserPoolResourceServer', {
+      Identifier: 'personal-mcp',
+      Scopes: [{ ScopeName: 'mcp', ScopeDescription: Match.anyValue() }],
+    });
+    const [resourceServer] = Object.keys(
+      template.findResources('AWS::Cognito::UserPoolResourceServer'),
+    );
+    template.hasResourceProperties('AWS::Cognito::UserPoolClient', {
+      AllowedOAuthScopes: Match.arrayWith([
+        { 'Fn::Join': ['', [{ Ref: resourceServer }, '/mcp']] },
+      ]),
+    });
+  });
+
+  it('rotates refresh tokens', () => {
+    template.hasResourceProperties('AWS::Cognito::UserPoolClient', {
+      RefreshTokenRotation: Match.objectLike({ Feature: 'ENABLED' }),
     });
   });
 });

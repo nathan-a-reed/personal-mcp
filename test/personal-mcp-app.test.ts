@@ -16,7 +16,7 @@ describe('addPersonalMcp', () => {
   it('adds no stage for an environment without an account ID', () => {
     const stages = addPersonalMcp(
       createTestApp(),
-      loadConfig({ TEST_ACCOUNT_ID: exampleAccounts.test }),
+      loadConfig({ ...exampleVariables, PROD_ACCOUNT_ID: undefined }),
     );
 
     expect(stages.prod).toBeUndefined();

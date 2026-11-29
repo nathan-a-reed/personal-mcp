@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted.
+Accepted. The callback URL and client description are superseded by [ADR 0006](0006-claude-connector-client.md).
 
 ## Context
 
