@@ -2,7 +2,7 @@
 
 A remote MCP server that gives Claude Code extra tools for coding work. It runs serverless on AWS, supports multiple users, and signs users in through Cognito.
 
-**Status:** planning. Application code is added in upcoming changes.
+**Status:** in development. The server is deployed to test and prod with Cognito sign-in and a `whoami` test tool; the features below are planned.
 
 ## Features
 
