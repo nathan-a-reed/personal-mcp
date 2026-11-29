@@ -35,9 +35,10 @@ Issue types: Epic, Story, Task, Bug, Subtask
 
 - Infrastructure: AWS CDK in TypeScript, strict mode
 - Auth: Cognito user pool with a public app client for Claude Code ([ADR 0003](docs/adr/0003-cognito-user-authentication.md))
-- Testing: Vitest and CDK assertion tests
+- Functions: Python 3.15 on AWS Lambda; the MCP server uses the official MCP Python SDK in stateless JSON mode behind Mangum ([ADR 0004](docs/adr/0004-serve-mcp-from-lambda.md)) and validates Cognito access tokens itself ([ADR 0005](docs/adr/0005-validate-cognito-tokens-in-the-function.md))
+- Testing: Vitest and CDK assertion tests; pytest for functions
 - CI/CD: GitHub Actions with OIDC; test on merge, prod by a manual run ([ADR 0002](docs/adr/0002-deploy-from-github-actions.md))
-- Planned: Python Lambda functions behind an API Gateway HTTP API; MCP over Streamable HTTP in stateless mode
+- Planned: an API Gateway HTTP API in front of the MCP function
 
 ## Commands
 
@@ -52,6 +53,17 @@ Node.js 24 runs the TypeScript directly through type stripping; there is no buil
 | `npm test` | Vitest tests |
 | `npm run synth` | `cdk synth` with cdk-nag; needs account IDs, for example `TEST_ACCOUNT_ID=444455556666 PROD_ACCOUNT_ID=777788889999` |
 
+Functions, from `functions/` (uv installs the Python version in `.python-version`):
+
+| Command | Purpose |
+|---|---|
+| `uv sync --locked` | Install dependencies |
+| `uv run ruff format --check .` / `uv run ruff format .` | Check or apply formatting |
+| `uv run ruff check .` | Lint |
+| `uv run mypy` | Strict type check |
+| `uv run pytest` | Tests |
+| `uv run pytest tests/test_handler.py -k whoami` | A single test |
+
 ## Architecture
 
 ```
@@ -61,6 +73,8 @@ lib/personal-mcp-app.ts    Adds a stage for each environment that has an account
 lib/stages/                Stage for each environment
 lib/stacks/                Stacks; `AuthStack` (`PersonalMcp-<Stage>-Auth`, stateful) holds the user pool
 test/                      Tests
+functions/src/mcp_server/  MCP server Lambda: handler.py (entry), server.py, tools.py, token_verifier.py
+functions/tests/           pytest; fixtures/events/ holds sample API Gateway events
 docs/adr/                  Architecture decision records
 docs/standards/            Synced from engineering-standards
 ```
@@ -72,6 +86,8 @@ Rules:
 - Environment differences live in `environments` in `lib/config.ts`, never in stage-name checks.
 - Shared resources from `aws-foundation` are read from `/foundation/` SSM parameters at deploy time, as the user pool's SES identity is.
 - Stack names come from `stackName()` and tags from `stackTags()` in `lib/config.ts`.
+- The MCP server is stateless and builds its app per invocation (ADR 0004). Keep settings and the token verifier at module scope.
+- Tools get the user ID from `current_user_id()` in `tools.py`, never from an argument.
 - Use erasable TypeScript only (no enums, namespaces, or parameter properties); relative imports end in `.ts`.
 - cdk-nag v3 runs as a policy validation plugin on the app. Acknowledge findings on the specific resource with `Validations.of(resource).acknowledge({ id: 'AwsSolutions::AwsSolutions-<rule>', reason })`.
 - Tests build apps with `createTestApp()` from `test/fixtures.ts`, which loads the `cdk.json` feature flags so tests match `cdk synth`.
@@ -84,6 +100,7 @@ Rules:
 ## Conventions
 
 - Commit scopes: `infra`, `functions`, `ci`, `docs`
+- Python: tokens in tests are signed with a key generated per test session; never commit real tokens or user pool IDs
 - Avoid: `fromLookup` methods, hardcoded physical names, alpha CDK modules
 
 ## Testing
@@ -105,7 +122,7 @@ The prod stage also needs `/foundation/ses/identity-arn` in the prod account. Ne
 
 ## Pull requests
 
-- CI checks: `PR hygiene / PR hygiene`, `Quality`, `Tests`, `Synth`; they run on every pull request, and the `main` ruleset does not require them
+- CI checks: `PR hygiene / PR hygiene`, `Quality`, `Tests`, `Synth`, `Functions`; they run on every pull request, and the `main` ruleset does not require them
 - Merge strategy: squash merge
 
 ## Confluence page map

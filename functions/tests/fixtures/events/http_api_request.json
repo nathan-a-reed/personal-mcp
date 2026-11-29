@@ -1,0 +1,31 @@
+{
+  "version": "2.0",
+  "routeKey": "$default",
+  "rawPath": "/mcp",
+  "rawQueryString": "",
+  "headers": {
+    "host": "abc123.execute-api.us-east-1.amazonaws.com",
+    "content-type": "application/json",
+    "accept": "application/json, text/event-stream"
+  },
+  "requestContext": {
+    "accountId": "111122223333",
+    "apiId": "abc123",
+    "domainName": "abc123.execute-api.us-east-1.amazonaws.com",
+    "domainPrefix": "abc123",
+    "http": {
+      "method": "POST",
+      "path": "/mcp",
+      "protocol": "HTTP/1.1",
+      "sourceIp": "192.0.2.10",
+      "userAgent": "test"
+    },
+    "requestId": "c6af9ac6-7b61-11e6-9a41-93e8deadbeef",
+    "routeKey": "$default",
+    "stage": "$default",
+    "time": "29/Nov/2026:00:00:00 +0000",
+    "timeEpoch": 1795996800000
+  },
+  "body": null,
+  "isBase64Encoded": false
+}
