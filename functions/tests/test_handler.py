@@ -259,3 +259,113 @@ def test_reports_a_storage_failure_without_internal_details_and_counts_it(
     assert result["isError"] is True
     assert result["content"][0]["text"] == "Error executing tool memory_describe_folder"
     assert "ToolFailures" in metrics.metric_set
+
+
+def call(
+    invoke: Invoke,
+    http_event: EventFactory,
+    token: str,
+    name: str,
+    arguments: dict[str, Any],
+) -> dict[str, Any]:
+    return tool_result(invoke(http_event(body=call_tool(name, arguments), headers=bearer(token))))
+
+
+def test_stores_and_returns_a_record_exactly_through_mcp(
+    invoke: Invoke, http_event: EventFactory, make_token: TokenFactory
+) -> None:
+    token = make_token()
+    body = "  Line one\n\tindented — “quoted” 名前 🙂\r\n"
+    call(
+        invoke, http_event, token, "memory_describe_folder", {"path": "profile", "description": "x"}
+    )
+
+    stored = call(
+        invoke,
+        http_event,
+        token,
+        "memory_put",
+        {
+            "id": "profile/contact",
+            "subject": "Contact details",
+            "body": body,
+            "source": "user_verbatim",
+            "fields": {"rate": 0.1},
+        },
+    )
+    fetched = call(invoke, http_event, token, "memory_get", {"ids": ["profile/contact"]})
+
+    assert stored["isError"] is False
+    assert stored["structuredContent"]["version"] == 1
+    [record] = fetched["structuredContent"]["records"]
+    assert record["body"] == body
+    assert record["fields"] == {"rate": 0.1}
+    assert record["sha256"] == stored["structuredContent"]["sha256"]
+
+
+def test_explains_a_version_conflict_through_mcp(
+    invoke: Invoke, http_event: EventFactory, make_token: TokenFactory
+) -> None:
+    token = make_token()
+    call(
+        invoke, http_event, token, "memory_describe_folder", {"path": "profile", "description": "x"}
+    )
+    put = {"id": "profile/contact", "subject": "s", "body": "b", "source": "claude_written"}
+    call(invoke, http_event, token, "memory_put", put)
+
+    result = call(invoke, http_event, token, "memory_put", {**put, "body": "again"})
+
+    assert result["isError"] is True
+    assert "expected_version=1" in result["content"][0]["text"]
+
+
+def test_lists_history_through_mcp(
+    invoke: Invoke, http_event: EventFactory, make_token: TokenFactory
+) -> None:
+    token = make_token()
+    call(
+        invoke, http_event, token, "memory_describe_folder", {"path": "profile", "description": "x"}
+    )
+    put = {"id": "profile/contact", "subject": "s", "body": "b", "source": "claude_written"}
+    call(invoke, http_event, token, "memory_put", put)
+    call(invoke, http_event, token, "memory_put", {**put, "body": "c", "expected_version": 1})
+
+    result = call(invoke, http_event, token, "memory_history", {"id": "profile/contact"})
+
+    page = result["structuredContent"]
+    assert [entry["version"] for entry in page["entries"]] == [2, 1]
+    assert page["next_cursor"] is None
+
+
+def test_one_user_cannot_get_another_users_records_through_mcp(
+    invoke: Invoke, http_event: EventFactory, make_token: TokenFactory
+) -> None:
+    owner = make_token()
+    call(
+        invoke, http_event, owner, "memory_describe_folder", {"path": "profile", "description": "x"}
+    )
+    call(
+        invoke,
+        http_event,
+        owner,
+        "memory_put",
+        {"id": "profile/contact", "subject": "s", "body": "secret", "source": "user_verbatim"},
+    )
+
+    result = call(
+        invoke, http_event, make_token(sub="other-user"), "memory_get", {"ids": ["profile/contact"]}
+    )
+
+    assert result["structuredContent"] == {"records": [], "missing": ["profile/contact"]}
+
+
+def test_marks_record_reads_as_read_only_and_writes_as_additive(
+    invoke: Invoke, http_event: EventFactory, make_token: TokenFactory
+) -> None:
+    response = invoke(http_event(body=LIST_TOOLS, headers=bearer(make_token())))
+
+    annotations = {tool["name"]: tool["annotations"] for tool in tool_result(response)["tools"]}
+    assert annotations["memory_get"]["readOnlyHint"] is True
+    assert annotations["memory_history"]["readOnlyHint"] is True
+    assert annotations["memory_put"]["readOnlyHint"] is False
+    assert annotations["memory_put"]["destructiveHint"] is False

@@ -20,3 +20,25 @@ class TopLevelFolderNotFoundError(MemoryBankError):
             "memory_describe_folder."
         )
         self.folder = folder
+
+
+class RecordNotFoundError(MemoryBankError):
+    """A record the caller named does not exist."""
+
+    def __init__(self, record_id: str) -> None:
+        super().__init__(
+            f"The record '{record_id}' does not exist. Create it with memory_put without "
+            "expected_version."
+        )
+
+
+class VersionConflictError(MemoryBankError):
+    """A write named a version other than the record's current one."""
+
+    def __init__(self, record_id: str, current_version: int) -> None:
+        super().__init__(
+            f"The record '{record_id}' is at version {current_version}. Read it with "
+            f"memory_get, then retry with expected_version={current_version} if the change "
+            "still applies."
+        )
+        self.current_version = current_version
