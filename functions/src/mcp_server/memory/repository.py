@@ -33,25 +33,32 @@ _PATH_INDEX = "ByPath"
 _BATCH_GET_ATTEMPTS = 3
 
 
-def _user_key(user_id: str) -> str:
+def user_partition_key(user_id: str) -> str:
+    """Every item of one user shares this partition key."""
     return f"USER#{user_id}"
 
 
 def _folder_key(user_id: str, path: str) -> dict[str, dict[str, str]]:
-    return {"pk": {"S": _user_key(user_id)}, "sk": {"S": f"{_FOLDER_PREFIX}{path}"}}
+    return {"pk": {"S": user_partition_key(user_id)}, "sk": {"S": f"{_FOLDER_PREFIX}{path}"}}
 
 
-def _record_sort_key(record_id: str) -> str:
+def record_sort_key(record_id: str) -> str:
+    """The sort key of a record's current item."""
     return f"{_RECORD_PREFIX}{record_id}"
 
 
+def version_sort_key_prefix(record_id: str) -> str:
+    """The start of every version item's sort key for one record."""
+    return f"{_VERSION_PREFIX}{record_id}#"
+
+
 def _version_sort_key(record_id: str, version: int) -> str:
-    return f"{_VERSION_PREFIX}{record_id}#{version:0{_VERSION_DIGITS}d}"
+    return f"{version_sort_key_prefix(record_id)}{version:0{_VERSION_DIGITS}d}"
 
 
 def _ref_sort_key(ref: RecordRef) -> str:
     if ref.version is None:
-        return _record_sort_key(ref.id)
+        return record_sort_key(ref.id)
     return _version_sort_key(ref.id, ref.version)
 
 
@@ -116,7 +123,7 @@ class DynamoDbMemoryRepository:
             TableName=self._table_name,
             KeyConditionExpression="pk = :pk AND begins_with(sk, :prefix)",
             ExpressionAttributeValues={
-                ":pk": {"S": _user_key(user_id)},
+                ":pk": {"S": user_partition_key(user_id)},
                 ":prefix": {"S": _FOLDER_PREFIX},
             },
             ProjectionExpression="sk",
@@ -169,14 +176,14 @@ class DynamoDbMemoryRepository:
     def current_record(self, user_id: str, record_id: str) -> StoredRecord | None:
         item = self._client.get_item(
             TableName=self._table_name,
-            Key={"pk": {"S": _user_key(user_id)}, "sk": {"S": _record_sort_key(record_id)}},
+            Key={"pk": {"S": user_partition_key(user_id)}, "sk": {"S": record_sort_key(record_id)}},
             ConsistentRead=True,
         ).get("Item")
         return _stored_record(item) if item else None
 
     def save_record(self, user_id: str, stored: StoredRecord, expected_version: int | None) -> None:
         record = stored.record
-        pk: AttributeValueTypeDef = {"S": _user_key(user_id)}
+        pk: AttributeValueTypeDef = {"S": user_partition_key(user_id)}
         attributes = _record_attributes(stored)
         if expected_version is None:
             current_condition: dict[str, object] = {
@@ -195,7 +202,7 @@ class DynamoDbMemoryRepository:
                             "TableName": self._table_name,
                             "Item": {
                                 "pk": pk,
-                                "sk": {"S": _record_sort_key(record.id)},
+                                "sk": {"S": record_sort_key(record.id)},
                                 # Only live current records are indexed for listing and search.
                                 **({} if stored.deleted else {"activePath": {"S": record.id}}),
                                 **attributes,
@@ -237,7 +244,7 @@ class DynamoDbMemoryRepository:
         request: dict[str, KeysAndAttributesTypeDef] = {
             self._table_name: {
                 "Keys": [
-                    {"pk": {"S": _user_key(user_id)}, "sk": {"S": sort_key}}
+                    {"pk": {"S": user_partition_key(user_id)}, "sk": {"S": sort_key}}
                     for sort_key in by_sort_key
                 ],
                 "ConsistentRead": True,
@@ -265,7 +272,7 @@ class DynamoDbMemoryRepository:
             "TableName": self._table_name,
             "KeyConditionExpression": "pk = :pk AND sk BETWEEN :lowest AND :highest",
             "ExpressionAttributeValues": {
-                ":pk": {"S": _user_key(user_id)},
+                ":pk": {"S": user_partition_key(user_id)},
                 ":lowest": {"S": _version_sort_key(record_id, 1)},
                 ":highest": {"S": _version_sort_key(record_id, highest)},
             },
@@ -301,7 +308,7 @@ class DynamoDbMemoryRepository:
         return entries
 
     def index_entries(self, user_id: str, path: str | None) -> list[IndexEntry]:
-        values: dict[str, AttributeValueTypeDef] = {":pk": {"S": _user_key(user_id)}}
+        values: dict[str, AttributeValueTypeDef] = {":pk": {"S": user_partition_key(user_id)}}
         condition = "pk = :pk"
         if path is not None:
             condition += " AND begins_with(activePath, :prefix)"
@@ -335,7 +342,7 @@ class DynamoDbMemoryRepository:
             TableName=self._table_name,
             KeyConditionExpression="pk = :pk AND begins_with(sk, :prefix)",
             ExpressionAttributeValues={
-                ":pk": {"S": _user_key(user_id)},
+                ":pk": {"S": user_partition_key(user_id)},
                 ":prefix": {"S": f"{_FOLDER_PREFIX}{path or ''}"},
             },
         )

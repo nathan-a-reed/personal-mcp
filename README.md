@@ -46,6 +46,25 @@ Each stage deploys four stacks in order: `Domain` (certificate and API domain), 
 
 Only addresses on the sign-up allowlist can create an account ([ADR 0008](docs/adr/0008-sign-up-allowlist.md)). The allowlist is the `SIGNUP_ALLOWLIST` secret in each GitHub environment, comma-separated; change it there and run the environment's deploy. An administrator can also create an account with `aws cognito-idp admin-create-user`, which skips the allowlist.
 
+## Permanently deleting a record
+
+The server never deletes data: an update keeps the previous version, and `memory_delete` adds a version marked deleted. To remove a record for good, such as something stored by mistake, run the purge script from a workstation with administrator credentials for the account. It is not an MCP tool, so a conversation cannot run it.
+
+1. Find the table and bucket names:
+
+   ```bash
+   aws cloudformation describe-stack-resources --stack-name PersonalMcp-Prod-Data --query "StackResources[?ResourceType=='AWS::DynamoDB::GlobalTable' || starts_with(LogicalResourceId, 'BodiesBucket')].[LogicalResourceId,PhysicalResourceId]" --output table
+   ```
+
+2. Find the user ID by calling the `whoami` tool from Claude.
+3. From `functions/`, run the script. It lists the items and body objects it will remove, and deletes nothing until the record ID is typed back:
+
+   ```bash
+   PYTHONPATH=src uv run python scripts/purge_record.py --table <table> --bucket <bucket> --user <user-id> --record <record-id>
+   ```
+
+The script removes the record's current item, every version, and every version of each S3 body that no other record uses. Purged table items remain in point-in-time recovery backups for up to 35 days. The bodies bucket's access logs keep the object key, which is the user ID and the body's hash but no content, for the log retention period.
+
 ## Key decisions
 
 - [ADR 0002](docs/adr/0002-deploy-from-github-actions.md): deploy from GitHub Actions, prod by a manual run
