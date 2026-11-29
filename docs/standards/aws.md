@@ -38,6 +38,7 @@ Applications read foundation resources only through SSM parameters under `/found
 |---|---|
 | `/foundation/dns/zone-name` | The account's hosted zone name |
 | `/foundation/dns/zone-id` | The account's hosted zone ID |
+| `/foundation/ses/identity-arn` | ARN of the `nathanreed.dev` SES sending identity (prod only) |
 
 - Read parameters at deploy time with `ssm.StringParameter.valueForStringParameter`.
 - Changing or removing a parameter is a breaking change: add the replacement, migrate consumers, then remove the original.
