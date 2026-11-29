@@ -90,11 +90,17 @@ describe.each(environments)('user pool in %s', (environment) => {
     });
   });
 
-  it('lets the Claude client request the MCP scope', () => {
+  it('names the MCP scope after the MCP URL, which Claude sends as the OAuth resource', () => {
+    const [zoneName] = Object.keys(
+      template.findParameters('*', { Default: '/foundation/dns/zone-name' }),
+    );
     template.hasResourceProperties('AWS::Cognito::UserPoolResourceServer', {
-      Identifier: 'personal-mcp',
+      Identifier: { 'Fn::Join': ['', ['https://personal-mcp.', { Ref: zoneName }, '/mcp']] },
       Scopes: [{ ScopeName: 'mcp', ScopeDescription: Match.anyValue() }],
     });
+  });
+
+  it('lets the Claude client request the MCP scope', () => {
     const [resourceServer] = Object.keys(
       template.findResources('AWS::Cognito::UserPoolResourceServer'),
     );

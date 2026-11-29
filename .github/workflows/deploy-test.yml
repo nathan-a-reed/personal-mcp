@@ -45,4 +45,7 @@ jobs:
           ALARM_EMAIL: ${{ secrets.ALARM_EMAIL }}
           SIGNUP_ALLOWLIST: ${{ secrets.SIGNUP_ALLOWLIST }}
       - name: Smoke test
-        run: node scripts/smoke-test.ts "$(jq -r '."PersonalMcp-Test-Api".McpUrl' cdk-outputs.json)"
+        run: >-
+          node scripts/smoke-test.ts
+          "$(jq -r '."PersonalMcp-Test-Api".McpUrl' cdk-outputs.json)"
+          "$(jq -r '."PersonalMcp-Test-Auth".ClaudeClientId' cdk-outputs.json)"
