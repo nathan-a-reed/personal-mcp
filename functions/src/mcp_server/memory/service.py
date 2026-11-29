@@ -10,6 +10,7 @@ from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from mcp_server.memory.errors import (
     BodyIntegrityError,
+    FolderNotFoundError,
     InvalidInputError,
     RecordNotFoundError,
     TopLevelFolderNotFoundError,
@@ -26,12 +27,17 @@ from mcp_server.memory.models import (
     Folder,
     FolderDescription,
     FolderPath,
+    FolderSummary,
     GetResult,
     HistoryEntry,
     HistoryPage,
+    IndexEntry,
+    Listing,
     Record,
     RecordContent,
     RecordId,
+    RecordSummary,
+    SearchPage,
     top_level,
 )
 
@@ -39,6 +45,10 @@ Clock = Callable[[], datetime]
 
 DEFAULT_HISTORY_LIMIT = 20
 MAX_HISTORY_LIMIT = 50
+DEFAULT_LIST_LIMIT = 50
+MAX_LIST_LIMIT = 100
+DEFAULT_SEARCH_LIMIT = 20
+MAX_SEARCH_LIMIT = 50
 
 
 class TopLevelFolderMissingError(Exception):
@@ -115,6 +125,17 @@ class MemoryRepository(Protocol):
         """Up to `limit` versions older than `before_version`, newest first."""
         ...
 
+    def index_entries(self, user_id: str, path: str | None) -> list[IndexEntry]:
+        """Live current records under `path`, or all of them, from the index.
+
+        The index is eventually consistent, so a record written moments ago can be missing.
+        """
+        ...
+
+    def folders(self, user_id: str, path: str | None) -> list[Folder]:
+        """The described folder at `path` and every described folder under it, or all."""
+        ...
+
 
 _folder_path: TypeAdapter[str] = TypeAdapter(FolderPath)
 _folder_description: TypeAdapter[str] = TypeAdapter(FolderDescription)
@@ -137,6 +158,24 @@ def _utf8_size(text: str) -> int:
     except UnicodeEncodeError as exc:
         # JSON can carry lone surrogates, which no storage format accepts.
         raise InvalidInputError("Text must be valid Unicode.") from exc
+
+
+def _is_child(path: str, prefix: str) -> bool:
+    """Whether `path` is directly inside the folder whose paths start with `prefix`."""
+    return path.startswith(prefix) and path != prefix and "/" not in path.removeprefix(prefix)
+
+
+def _parse_offset(cursor: str | None) -> int:
+    if cursor is None:
+        return 0
+    if not cursor.isdigit():
+        raise InvalidInputError("cursor must be a next_cursor from an earlier call.")
+    return int(cursor)
+
+
+def _check_limit(limit: int, maximum: int) -> None:
+    if not 1 <= limit <= maximum:
+        raise InvalidInputError(f"limit must be 1-{maximum}.")
 
 
 def _validate(adapter: TypeAdapter[str], value: str, rules: str) -> str:
@@ -262,6 +301,93 @@ class MemoryService:
         has_more = len(entries) > limit
         return HistoryPage(
             entries=page, next_cursor=str(page[-1].version) if has_more and page else None
+        )
+
+    def list_folder(
+        self,
+        user_id: str,
+        path: str | None = None,
+        cursor: str | None = None,
+        limit: int = DEFAULT_LIST_LIMIT,
+    ) -> Listing:
+        """The folders and records directly inside `path`, or the top-level folders."""
+        if path is not None:
+            path = _validate(_folder_path, path, PATH_RULES)
+        offset = _parse_offset(cursor)
+        _check_limit(limit, MAX_LIST_LIMIT)
+        entries = self._repository.index_entries(user_id, path)
+        described = {folder.path: folder for folder in self._repository.folders(user_id, path)}
+        if path is not None and not entries and path not in described:
+            raise FolderNotFoundError(path, self._repository.top_level_folders(user_id))
+
+        prefix = f"{path}/" if path else ""
+        children: dict[str, list[IndexEntry]] = {
+            folder: [] for folder in described if _is_child(folder, prefix)
+        }
+        records: list[RecordSummary] = []
+        for entry in entries:
+            rest = entry.id.removeprefix(prefix)
+            if "/" in rest:
+                children.setdefault(prefix + rest.split("/", 1)[0], []).append(entry)
+            else:
+                records.append(
+                    RecordSummary(
+                        id=entry.id, subject=entry.subject, last_edited_at=entry.last_edited_at
+                    )
+                )
+        folders = [
+            FolderSummary(
+                path=folder,
+                description=described[folder].description if folder in described else None,
+                record_count=len(beneath),
+                last_edited_at=max((entry.last_edited_at for entry in beneath), default=None),
+            )
+            for folder, beneath in sorted(children.items())
+        ]
+        records.sort(key=lambda record: record.id)
+
+        # Folders come first, then records; one cursor pages through both.
+        page_end = offset + limit
+        own = described.get(path) if path else None
+        return Listing(
+            path=path,
+            description=own.description if own else None,
+            folders=folders[offset:page_end],
+            records=records[max(0, offset - len(folders)) : max(0, page_end - len(folders))],
+            next_cursor=str(page_end) if page_end < len(folders) + len(records) else None,
+        )
+
+    def search(
+        self,
+        user_id: str,
+        query: str | None = None,
+        path: str | None = None,
+        tags: Sequence[str] = (),
+        cursor: str | None = None,
+        limit: int = DEFAULT_SEARCH_LIMIT,
+    ) -> SearchPage:
+        """Live records whose ID, subject, or tags contain every query term, newest first."""
+        if path is not None:
+            path = _validate(_folder_path, path, PATH_RULES)
+        offset = _parse_offset(cursor)
+        _check_limit(limit, MAX_SEARCH_LIMIT)
+        terms = (query or "").casefold().split()
+        wanted_tags = {tag.casefold() for tag in tags}
+
+        def matches(entry: IndexEntry) -> bool:
+            entry_tags = {tag.casefold() for tag in entry.tags}
+            text = " ".join([entry.id, entry.subject, *entry.tags]).casefold()
+            return wanted_tags <= entry_tags and all(term in text for term in terms)
+
+        results = sorted(
+            filter(matches, self._repository.index_entries(user_id, path)),
+            key=lambda entry: (entry.last_edited_at, entry.id),
+            reverse=True,
+        )
+        page_end = offset + limit
+        return SearchPage(
+            results=results[offset:page_end],
+            next_cursor=str(page_end) if page_end < len(results) else None,
         )
 
     def _full_record(self, user_id: str, entry: str, stored: StoredRecord) -> Record:

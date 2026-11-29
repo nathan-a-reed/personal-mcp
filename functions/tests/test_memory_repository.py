@@ -303,3 +303,60 @@ def test_stores_a_flag_instead_of_a_body_kept_in_the_body_store(
     assert "body" not in item
     assert item["bodyInStore"] == {"BOOL": True}
     assert with_profile.current_record("user-a", "profile/contact") == offloaded
+
+
+def test_indexes_only_current_live_records(
+    with_profile: DynamoDbMemoryRepository, client: DynamoDBClient
+) -> None:
+    with_profile.save_record("user-a", record(), expected_version=None)
+    with_profile.save_record("user-a", record(2, "Second"), expected_version=1)
+    # A deleted record keeps its current item without `activePath`.
+    client.put_item(
+        TableName=TABLE,
+        Item={
+            "pk": {"S": "USER#user-a"},
+            "sk": {"S": "REC#profile/deleted"},
+            "subject": {"S": "Deleted"},
+            "tags": {"L": []},
+            "lastEditedAt": {"S": LATER.isoformat()},
+        },
+    )
+
+    entries = with_profile.index_entries("user-a", None)
+
+    assert [(entry.id, entry.subject, entry.tags) for entry in entries] == [
+        ("profile/contact", "Contact details", ["contact", "email"])
+    ]
+
+
+def test_lists_index_entries_under_a_folder_but_not_its_siblings(
+    with_profile: DynamoDbMemoryRepository,
+) -> None:
+    with_profile.save_folder("user-a", folder("profiles"))
+    with_profile.save_record("user-a", record(), expected_version=None)
+    with_profile.save_record("user-a", record(id="profiles/other"), expected_version=None)
+
+    entries = with_profile.index_entries("user-a", "profile")
+
+    assert [entry.id for entry in entries] == ["profile/contact"]
+
+
+def test_lists_a_folder_and_its_descendants_but_not_its_siblings(
+    with_profile: DynamoDbMemoryRepository,
+) -> None:
+    with_profile.save_folder("user-a", folder("profile/work-history"))
+    with_profile.save_folder("user-a", folder("profiles"))
+
+    folders = with_profile.folders("user-a", "profile")
+
+    assert sorted(f.path for f in folders) == ["profile", "profile/work-history"]
+    assert len(with_profile.folders("user-a", None)) == 3
+
+
+def test_one_user_cannot_list_another_users_index_entries_or_folders(
+    with_profile: DynamoDbMemoryRepository,
+) -> None:
+    with_profile.save_record("user-a", record(), expected_version=None)
+
+    assert with_profile.index_entries("user-b", None) == []
+    assert with_profile.folders("user-b", None) == []
