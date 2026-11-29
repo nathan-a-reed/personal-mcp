@@ -369,7 +369,11 @@ def test_one_user_cannot_get_another_users_records_through_mcp(
         invoke, http_event, make_token(sub="other-user"), "memory_get", {"ids": ["profile/contact"]}
     )
 
-    assert result["structuredContent"] == {"records": [], "missing": ["profile/contact"]}
+    assert result["structuredContent"] == {
+        "records": [],
+        "missing": ["profile/contact"],
+        "deleted": [],
+    }
 
 
 def test_marks_record_reads_as_read_only_and_writes_as_additive(
@@ -496,3 +500,72 @@ def test_marks_browsing_and_search_as_read_only(
     annotations = {tool["name"]: tool["annotations"] for tool in tool_result(response)["tools"]}
     assert annotations["memory_list"]["readOnlyHint"] is True
     assert annotations["memory_search"]["readOnlyHint"] is True
+
+
+def test_deletes_and_restores_a_record_through_mcp(
+    invoke: Invoke, http_event: EventFactory, make_token: TokenFactory
+) -> None:
+    token = make_token()
+    call(
+        invoke, http_event, token, "memory_describe_folder", {"path": "profile", "description": "x"}
+    )
+    put = {"id": "profile/contact", "subject": "s", "body": "kept", "source": "user_verbatim"}
+    call(invoke, http_event, token, "memory_put", put)
+
+    deleted = call(
+        invoke, http_event, token, "memory_delete", {"id": "profile/contact", "expected_version": 1}
+    )
+    hidden = call(invoke, http_event, token, "memory_get", {"ids": ["profile/contact"]})
+    restored = call(
+        invoke,
+        http_event,
+        token,
+        "memory_restore",
+        {"id": "profile/contact", "version": 1, "expected_version": 2},
+    )
+
+    assert deleted["structuredContent"] == {
+        "id": "profile/contact",
+        "version": 2,
+        "restore_version": 1,
+    }
+    assert hidden["structuredContent"]["deleted"] == [
+        {"entry": "profile/contact", "restore_version": 1}
+    ]
+    assert restored["structuredContent"]["version"] == 3
+    assert restored["structuredContent"]["body"] == "kept"
+
+
+def test_one_user_cannot_delete_another_users_record_through_mcp(
+    invoke: Invoke,
+    http_event: EventFactory,
+    make_token: TokenFactory,
+    repository: InMemoryMemoryRepository,
+) -> None:
+    owner = make_token()
+    call(
+        invoke, http_event, owner, "memory_describe_folder", {"path": "profile", "description": "x"}
+    )
+    put = {"id": "profile/contact", "subject": "s", "body": "b", "source": "user_verbatim"}
+    call(invoke, http_event, owner, "memory_put", put)
+
+    result = call(
+        invoke,
+        http_event,
+        make_token(sub="other-user"),
+        "memory_delete",
+        {"id": "profile/contact", "expected_version": 1},
+    )
+
+    assert result["isError"] is True
+    assert repository.current[USER_ID]["profile/contact"].deleted is False
+
+
+def test_marks_delete_as_destructive_and_restore_as_additive(
+    invoke: Invoke, http_event: EventFactory, make_token: TokenFactory
+) -> None:
+    response = invoke(http_event(body=LIST_TOOLS, headers=bearer(make_token())))
+
+    annotations = {tool["name"]: tool["annotations"] for tool in tool_result(response)["tools"]}
+    assert annotations["memory_delete"]["destructiveHint"] is True
+    assert annotations["memory_restore"]["destructiveHint"] is False

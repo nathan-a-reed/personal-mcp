@@ -7,8 +7,10 @@ from pydantic import JsonValue
 
 from mcp_server.memory.errors import (
     BodyIntegrityError,
+    DeletionVersionError,
     FolderNotFoundError,
     InvalidInputError,
+    RecordDeletedError,
     RecordNotFoundError,
     TopLevelFolderNotFoundError,
     VersionConflictError,
@@ -623,3 +625,130 @@ def test_one_user_cannot_list_or_search_another_users_records(browsable: MemoryS
     assert browsable.search("user-b").results == []
     with pytest.raises(FolderNotFoundError):
         browsable.list_folder("user-b", "profile")
+
+
+def test_deletes_a_record_with_a_new_version_and_keeps_its_history(
+    with_profile: MemoryService,
+) -> None:
+    put(with_profile)
+
+    result = with_profile.delete_record(USER, "profile/contact", expected_version=1)
+
+    assert (result.version, result.restore_version) == (2, 1)
+    got = with_profile.get_records(USER, ["profile/contact"])
+    assert got.records == []
+    assert [(d.entry, d.restore_version) for d in got.deleted] == [("profile/contact", 1)]
+    history = with_profile.history(USER, "profile/contact")
+    assert [(e.version, e.deleted) for e in history.entries] == [(2, True), (1, False)]
+    [past] = with_profile.get_records(USER, ["profile/contact@1"]).records
+    assert past.body == "Email: owner@example.com"
+
+
+def test_a_deleted_record_leaves_listing_and_search(with_profile: MemoryService) -> None:
+    put(with_profile)
+    put(with_profile, "profile/other")
+
+    with_profile.delete_record(USER, "profile/contact", expected_version=1)
+
+    assert [r.id for r in with_profile.list_folder(USER, "profile").records] == ["profile/other"]
+    assert [e.id for e in with_profile.search(USER).results] == ["profile/other"]
+
+
+def test_refuses_to_update_a_deleted_record_and_points_to_restore(
+    with_profile: MemoryService,
+) -> None:
+    put(with_profile)
+    with_profile.delete_record(USER, "profile/contact", expected_version=1)
+
+    with pytest.raises(RecordDeletedError, match="memory_restore"):
+        put(with_profile, body="New", expected_version=2)
+    with pytest.raises(RecordDeletedError, match=r"version=1"):
+        put(with_profile, body="New")
+
+
+def test_refuses_to_delete_a_record_twice(with_profile: MemoryService) -> None:
+    put(with_profile)
+    with_profile.delete_record(USER, "profile/contact", expected_version=1)
+
+    with pytest.raises(RecordDeletedError):
+        with_profile.delete_record(USER, "profile/contact", expected_version=2)
+
+
+def test_refuses_a_delete_from_a_stale_version(with_profile: MemoryService) -> None:
+    put(with_profile)
+    put(with_profile, body="Second", expected_version=1)
+
+    with pytest.raises(VersionConflictError, match="at version 2"):
+        with_profile.delete_record(USER, "profile/contact", expected_version=1)
+
+
+def test_restores_a_deleted_record(with_profile: MemoryService) -> None:
+    put(with_profile, tags=["contact"], fields={"email": "owner@example.com"})
+    with_profile.delete_record(USER, "profile/contact", expected_version=1)
+
+    restored = with_profile.restore_record(USER, "profile/contact", 1, expected_version=2)
+
+    assert restored.version == 3
+    assert restored.body == "Email: owner@example.com"
+    assert restored.fields == {"email": "owner@example.com"}
+    [current] = with_profile.get_records(USER, ["profile/contact"]).records
+    assert current == restored
+    assert [e.id for e in with_profile.search(USER).results] == ["profile/contact"]
+
+
+def test_rolls_back_a_live_record_to_an_earlier_version(with_profile: MemoryService) -> None:
+    put(with_profile, body="First")
+    put(with_profile, body="Second", expected_version=1)
+
+    restored = with_profile.restore_record(USER, "profile/contact", 1, expected_version=2)
+
+    assert (restored.version, restored.body) == (3, "First")
+
+
+def test_restores_a_version_whose_body_is_in_the_body_store(
+    with_profile: MemoryService, bodies: InMemoryBodyStore
+) -> None:
+    large = "L" * (INLINE_LIMIT + 1)
+    put(with_profile, body=large)
+    put(with_profile, body="small", expected_version=1)
+
+    restored = with_profile.restore_record(USER, "profile/contact", 1, expected_version=2)
+
+    assert restored.body == large
+    assert len(bodies.objects) == 1
+
+
+def test_refuses_a_restore_from_a_stale_version(with_profile: MemoryService) -> None:
+    put(with_profile, body="First")
+    put(with_profile, body="Second", expected_version=1)
+
+    with pytest.raises(VersionConflictError, match="at version 2"):
+        with_profile.restore_record(USER, "profile/contact", 1, expected_version=1)
+
+
+def test_refuses_to_restore_the_delete_itself(with_profile: MemoryService) -> None:
+    put(with_profile)
+    with_profile.delete_record(USER, "profile/contact", expected_version=1)
+
+    with pytest.raises(DeletionVersionError):
+        with_profile.restore_record(USER, "profile/contact", 2, expected_version=2)
+
+
+def test_refuses_to_restore_a_version_that_does_not_exist(with_profile: MemoryService) -> None:
+    put(with_profile)
+
+    with pytest.raises(RecordNotFoundError, match="@7"):
+        with_profile.restore_record(USER, "profile/contact", 7, expected_version=1)
+
+
+def test_one_user_cannot_delete_or_restore_another_users_records(
+    with_profile: MemoryService,
+) -> None:
+    put(with_profile)
+
+    with pytest.raises(RecordNotFoundError):
+        with_profile.delete_record("user-b", "profile/contact", expected_version=1)
+    with pytest.raises(RecordNotFoundError):
+        with_profile.restore_record("user-b", "profile/contact", 1, expected_version=1)
+    [record] = with_profile.get_records(USER, ["profile/contact"]).records
+    assert record.version == 1

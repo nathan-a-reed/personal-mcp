@@ -10,8 +10,10 @@ from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from mcp_server.memory.errors import (
     BodyIntegrityError,
+    DeletionVersionError,
     FolderNotFoundError,
     InvalidInputError,
+    RecordDeletedError,
     RecordNotFoundError,
     TopLevelFolderNotFoundError,
     VersionConflictError,
@@ -24,6 +26,8 @@ from mcp_server.memory.models import (
     MAX_GET_ENTRIES,
     PATH_RULES,
     RECORD_ID_RULES,
+    DeletedEntry,
+    DeleteResult,
     Folder,
     FolderDescription,
     FolderPath,
@@ -72,11 +76,18 @@ class StoredRecord:
     """A record as the table holds it.
 
     When `body_in_store` is true, the body is in the body store under the record's
-    `sha256`, and `record.body` is empty.
+    `sha256`, and `record.body` is empty. A `deleted` version keeps the content it deleted,
+    but is not listed, searched, or returned by memory_get.
     """
 
     record: Record
     body_in_store: bool = False
+    deleted: bool = False
+
+    @property
+    def restore_version(self) -> int:
+        """For a deleted record, the last version before the delete."""
+        return self.record.version - 1
 
 
 class BodyStore(Protocol):
@@ -226,14 +237,15 @@ class MemoryService:
     ) -> Record:
         """Create a record, or update it if `expected_version` is its current version."""
         content = self._record_content(record_id, subject, body, source, tags, fields or {})
-        stored_current = self._repository.current_record(user_id, content.id)
-        current = stored_current.record if stored_current else None
+        current = self._repository.current_record(user_id, content.id)
+        if current is not None and current.deleted:
+            raise RecordDeletedError(content.id, current.restore_version)
         self._check_version(content.id, current, expected_version)
         now = self._clock()
         record = Record(
             **content.model_dump(),
-            version=1 if current is None else current.version + 1,
-            created_at=now if current is None else current.created_at,
+            version=1 if current is None else current.record.version + 1,
+            created_at=now if current is None else current.record.created_at,
             last_edited_at=now,
             sha256=body_sha256(content.body),
         )
@@ -245,19 +257,72 @@ class MemoryService:
             stored = StoredRecord(record.model_copy(update={"body": ""}), body_in_store=True)
         else:
             stored = StoredRecord(record)
+        self._save(user_id, stored, expected_version)
+        return record
+
+    def delete_record(self, user_id: str, record_id: str, expected_version: int) -> DeleteResult:
+        """Mark a record deleted with a new version. Every earlier version is kept."""
+        record_id = _validate(_record_id, record_id, RECORD_ID_RULES)
+        current = self._live_current(user_id, record_id, expected_version)
+        deletion = StoredRecord(
+            current.record.model_copy(
+                update={"version": expected_version + 1, "last_edited_at": self._clock()}
+            ),
+            body_in_store=current.body_in_store,
+            deleted=True,
+        )
+        self._save(user_id, deletion, expected_version)
+        return DeleteResult(
+            id=record_id, version=deletion.record.version, restore_version=expected_version
+        )
+
+    def restore_record(
+        self, user_id: str, record_id: str, version: int, expected_version: int
+    ) -> Record:
+        """Make a past version current again, as a new version; works on deleted records."""
+        record_id = _validate(_record_id, record_id, RECORD_ID_RULES)
+        current = self._repository.current_record(user_id, record_id)
+        self._check_version(record_id, current, expected_version)
+        past = self._repository.records(user_id, [RecordRef(record_id, version)]).get(
+            RecordRef(record_id, version)
+        )
+        if past is None:
+            raise RecordNotFoundError(f"{record_id}@{version}")
+        if past.deleted:
+            raise DeletionVersionError(record_id, version)
+        restored = StoredRecord(
+            past.record.model_copy(
+                update={"version": expected_version + 1, "last_edited_at": self._clock()}
+            ),
+            body_in_store=past.body_in_store,
+        )
+        self._save(user_id, restored, expected_version)
+        # A body in the store is shared by hash, so the restored version reads the same object.
+        return self._full_record(user_id, record_id, restored)
+
+    def _live_current(self, user_id: str, record_id: str, expected_version: int) -> StoredRecord:
+        current = self._repository.current_record(user_id, record_id)
+        self._check_version(record_id, current, expected_version)
+        if current is None:
+            raise RecordNotFoundError(record_id)
+        if current.deleted:
+            raise RecordDeletedError(record_id, current.restore_version)
+        return current
+
+    def _save(self, user_id: str, stored: StoredRecord, expected_version: int | None) -> None:
+        record_id = stored.record.id
         try:
             self._repository.save_record(user_id, stored, expected_version)
         except RecordChangedError as exc:
             # Another write landed between the read and this one.
-            latest = self._repository.current_record(user_id, content.id)
+            latest = self._repository.current_record(user_id, record_id)
             if latest is None:
-                raise RecordNotFoundError(content.id) from exc
-            raise VersionConflictError(content.id, latest.record.version) from exc
+                raise RecordNotFoundError(record_id) from exc
+            raise VersionConflictError(record_id, latest.record.version) from exc
         except TopLevelFolderMissingError as exc:
-            folder_name = top_level(content.id)
+            folder_name = top_level(record_id)
             existing = self._repository.top_level_folders(user_id)
             raise TopLevelFolderNotFoundError(folder_name, existing) from exc
-        return record
 
     def get_records(self, user_id: str, entries: Sequence[str]) -> GetResult:
         """The records named by `entries`, each `id` or `id@version`, exactly as stored."""
@@ -267,10 +332,16 @@ class MemoryService:
         found = self._repository.records(user_id, list(dict.fromkeys(refs)))
         records: list[Record] = []
         missing: list[str] = []
+        deleted: list[DeletedEntry] = []
         total_bytes = 0
         for entry, ref in zip(entries, refs, strict=True):
             if ref not in found:
                 missing.append(entry)
+                continue
+            if found[ref].deleted:
+                deleted.append(
+                    DeletedEntry(entry=entry, restore_version=found[ref].restore_version)
+                )
                 continue
             record = self._full_record(user_id, entry, found[ref])
             total_bytes += len(record.body.encode())
@@ -279,7 +350,7 @@ class MemoryService:
                     "These records total more than 256 KB of body text; ask for fewer at a time."
                 )
             records.append(record)
-        return GetResult(records=records, missing=missing)
+        return GetResult(records=records, missing=missing, deleted=deleted)
 
     def history(
         self,
@@ -433,16 +504,16 @@ class MemoryService:
 
     @staticmethod
     def _check_version(
-        record_id: str, current: Record | None, expected_version: int | None
+        record_id: str, current: StoredRecord | None, expected_version: int | None
     ) -> None:
         if expected_version is None:
             if current is not None:
-                raise VersionConflictError(record_id, current.version)
+                raise VersionConflictError(record_id, current.record.version)
             return
         if current is None:
             raise RecordNotFoundError(record_id)
-        if current.version != expected_version:
-            raise VersionConflictError(record_id, current.version)
+        if current.record.version != expected_version:
+            raise VersionConflictError(record_id, current.record.version)
 
     @staticmethod
     def _parse_entry(entry: str) -> RecordRef:

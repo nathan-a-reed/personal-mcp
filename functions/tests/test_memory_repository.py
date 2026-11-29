@@ -360,3 +360,24 @@ def test_one_user_cannot_list_another_users_index_entries_or_folders(
 
     assert with_profile.index_entries("user-b", None) == []
     assert with_profile.folders("user-b", None) == []
+
+
+def test_a_deleted_current_record_leaves_the_index_and_returns_when_restored(
+    with_profile: DynamoDbMemoryRepository, client: DynamoDBClient
+) -> None:
+    with_profile.save_record("user-a", record(), expected_version=None)
+    deletion = StoredRecord(record(2).record, deleted=True)
+
+    with_profile.save_record("user-a", deletion, expected_version=1)
+
+    item = stored_item(client, "REC#profile/contact")
+    assert "activePath" not in item
+    assert item["deleted"] == {"BOOL": True}
+    assert with_profile.index_entries("user-a", None) == []
+    assert with_profile.current_record("user-a", "profile/contact") == deletion
+    history = with_profile.history("user-a", "profile/contact", None, 10)
+    assert [(entry.version, entry.deleted) for entry in history] == [(2, True), (1, False)]
+
+    with_profile.save_record("user-a", record(3), expected_version=2)
+
+    assert [entry.id for entry in with_profile.index_entries("user-a", None)] == ["profile/contact"]

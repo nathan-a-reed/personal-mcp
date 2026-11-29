@@ -64,7 +64,11 @@ def _record_attributes(stored: StoredRecord) -> dict[str, AttributeValueTypeDef]
     )
     # `fields` is stored as JSON text, so its values come back exactly as written
     # instead of passing through DynamoDB's number and map types.
+    deleted: dict[str, AttributeValueTypeDef] = (
+        {"deleted": {"BOOL": True}} if stored.deleted else {}
+    )
     return {
+        **deleted,
         "id": {"S": record.id},
         "subject": {"S": record.subject},
         "tags": {"L": [{"S": tag} for tag in record.tags]},
@@ -92,7 +96,11 @@ def _stored_record(item: Item) -> StoredRecord:
         last_edited_at=datetime.fromisoformat(item["lastEditedAt"]["S"]),
         sha256=item["sha256"]["S"],
     )
-    return StoredRecord(record, body_in_store=body_in_store)
+    return StoredRecord(
+        record,
+        body_in_store=body_in_store,
+        deleted=item.get("deleted", {}).get("BOOL", False),
+    )
 
 
 class DynamoDbMemoryRepository:
@@ -189,7 +197,7 @@ class DynamoDbMemoryRepository:
                                 "pk": pk,
                                 "sk": {"S": _record_sort_key(record.id)},
                                 # Only live current records are indexed for listing and search.
-                                "activePath": {"S": record.id},
+                                **({} if stored.deleted else {"activePath": {"S": record.id}}),
                                 **attributes,
                             },
                             **current_condition,  # type: ignore[typeddict-item]
@@ -267,8 +275,9 @@ class DynamoDbMemoryRepository:
                 "#source": "source",
                 "#subject": "subject",
                 "#sha256": "sha256",
+                "#deleted": "deleted",
             },
-            "ProjectionExpression": "#version, #editedAt, #source, #subject, #sha256",
+            "ProjectionExpression": "#version, #editedAt, #source, #subject, #sha256, #deleted",
             "ScanIndexForward": False,
         }
         # A page can stop at 1 MB before reaching the limit, so keep reading until it does.
@@ -281,6 +290,7 @@ class DynamoDbMemoryRepository:
                     source=item["source"]["S"],  # type: ignore[arg-type]  # Validated by the model.
                     subject=item["subject"]["S"],
                     sha256=item["sha256"]["S"],
+                    deleted=item.get("deleted", {}).get("BOOL", False),
                 )
                 for item in response.get("Items", [])
             )
