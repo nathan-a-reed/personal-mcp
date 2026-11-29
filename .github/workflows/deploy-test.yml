@@ -41,7 +41,8 @@ jobs:
           allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
       - run: npx cdk deploy 'Test/*' --require-approval never --outputs-file cdk-outputs.json
         env:
-          # A secret, not a variable, so the address is masked in the public logs.
+          # Secrets, not variables, so the addresses are masked in the public logs.
           ALARM_EMAIL: ${{ secrets.ALARM_EMAIL }}
+          SIGNUP_ALLOWLIST: ${{ secrets.SIGNUP_ALLOWLIST }}
       - name: Smoke test
         run: node scripts/smoke-test.ts "$(jq -r '."PersonalMcp-Test-Api".McpUrl' cdk-outputs.json)"

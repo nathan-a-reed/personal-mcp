@@ -36,6 +36,7 @@ export class PersonalMcpStage extends Stage {
       certificate: this.domain.certificate,
       claudeCallbackUrls: config.claudeCallbackUrls,
       mcpScope: config.mcpScope,
+      signUpAllowlist: config.signUpAllowlist,
     });
     this.auth.addStackDependency(
       this.domain,
@@ -52,6 +53,7 @@ export class PersonalMcpStage extends Stage {
       logRetention: environmentConfig.logRetention,
       throttle: config.apiThrottle,
       alarmEmail: config.alarmEmail,
+      preSignUpFunction: this.auth.preSignUpFunction,
     });
   }
 }

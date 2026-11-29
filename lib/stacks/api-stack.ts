@@ -17,7 +17,12 @@ import {
   type IMetric,
 } from 'aws-cdk-lib/aws-cloudwatch';
 import { SnsAction } from 'aws-cdk-lib/aws-cloudwatch-actions';
-import { Architecture, Function as LambdaFunction, Runtime } from 'aws-cdk-lib/aws-lambda';
+import {
+  Architecture,
+  Function as LambdaFunction,
+  Runtime,
+  type IFunction,
+} from 'aws-cdk-lib/aws-lambda';
 import { LogGroup, type RetentionDays } from 'aws-cdk-lib/aws-logs';
 import { Topic } from 'aws-cdk-lib/aws-sns';
 import { EmailSubscription } from 'aws-cdk-lib/aws-sns-subscriptions';
@@ -36,6 +41,8 @@ export interface ApiStackProps extends StackProps {
   readonly logRetention: RetentionDays;
   readonly throttle: { readonly rateLimit: number; readonly burstLimit: number };
   readonly alarmEmail: string;
+  /** The user pool's Pre sign-up trigger, alarmed here with the API's functions. */
+  readonly preSignUpFunction: IFunction;
 }
 
 /** The MCP server: an HTTP API in front of the MCP function. Stateless. */
@@ -151,6 +158,17 @@ export class ApiStack extends Stack {
       'McpFunctionThrottles',
       this.mcpFunction.metricThrottles({ period }),
       'Lambda throttled the MCP function.',
+    );
+    // The trigger rejects a sign-up by failing, so this also reports turned-away sign-ups.
+    alarm(
+      'PreSignUpFunctionErrors',
+      props.preSignUpFunction.metricErrors({ period }),
+      'The Pre sign-up trigger rejected a sign-up or failed.',
+    );
+    alarm(
+      'PreSignUpFunctionThrottles',
+      props.preSignUpFunction.metricThrottles({ period }),
+      'Lambda throttled the Pre sign-up trigger.',
     );
     alarm(
       'McpApiServerErrors',

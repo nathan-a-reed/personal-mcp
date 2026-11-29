@@ -11,6 +11,7 @@ export const exampleVariables = {
   TEST_ACCOUNT_ID: exampleAccounts.test,
   PROD_ACCOUNT_ID: exampleAccounts.prod,
   ALARM_EMAIL: 'alarms@example.com',
+  SIGNUP_ALLOWLIST: 'Owner@Example.com, friend@example.com',
 };
 
 const cdkJson = JSON.parse(readFileSync(new URL('../cdk.json', import.meta.url), 'utf8')) as {

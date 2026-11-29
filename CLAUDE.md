@@ -51,7 +51,7 @@ Node.js 24 runs the TypeScript directly through type stripping; there is no buil
 | `npm run lint` | ESLint |
 | `npm run typecheck` | `tsc` type check (no emit) |
 | `npm test` | Vitest tests |
-| `npm run synth` | `cdk synth '**'` with cdk-nag, so stacks inside stages are validated; bundles the functions with uv; needs `TEST_ACCOUNT_ID=444455556666 PROD_ACCOUNT_ID=777788889999 ALARM_EMAIL=alarms@example.com` or similar |
+| `npm run synth` | `cdk synth '**'` with cdk-nag, so stacks inside stages are validated; bundles the functions with uv; needs `TEST_ACCOUNT_ID=444455556666 PROD_ACCOUNT_ID=777788889999 ALARM_EMAIL=alarms@example.com SIGNUP_ALLOWLIST=owner@example.com` or similar |
 | `node scripts/smoke-test.ts <mcp-url>` | Checks a deployed API's metadata and 401 challenge |
 
 Functions, from `functions/` (uv installs the Python version in `.python-version`):
@@ -72,11 +72,12 @@ bin/app.ts                 Entry point
 lib/config.ts              Typed configuration; account IDs from TEST_ACCOUNT_ID and PROD_ACCOUNT_ID
 lib/personal-mcp-app.ts    Adds a stage for each environment that has an account ID
 lib/stages/                Stage for each environment
-lib/stacks/                `DomainStack` (stateless): certificate, API domain name and record; `AuthStack` (stateful): user pool, sign-in domain, MCP scope, Claude client; `ApiStack` (stateless): MCP function, HTTP API, alarms
+lib/stacks/                `DomainStack` (stateless): certificate, API domain name and record; `AuthStack` (stateful): user pool, sign-in domain, Pre sign-up trigger and allowlist parameter, MCP scope, Claude client; `ApiStack` (stateless): MCP function, HTTP API, alarms
 lib/constructs/            `pythonFunctionCode()`: bundles a uv project's `src/` and locked arm64 wheels; `accountHostedZone()`: the foundation zone from SSM
 scripts/smoke-test.ts      Run by the deploy workflows after each deploy
 test/                      Tests
 functions/src/mcp_server/  MCP server Lambda: handler.py (entry), server.py, tools.py, token_verifier.py
+functions/src/pre_sign_up/ Pre sign-up trigger: handler.py (entry), service.py (allowlist check), allowlist.py (SSM adapter)
 functions/tests/           pytest; fixtures/events/ holds sample API Gateway events
 docs/adr/                  Architecture decision records
 docs/standards/            Synced from engineering-standards
@@ -114,13 +115,14 @@ Rules:
 
 ## Configuration and secrets
 
-Deployment targets are GitHub environment variables; the alarm address is a secret because workflow logs are public:
+Deployment targets are GitHub environment variables; the alarm address and the allowlist are secrets because workflow logs are public:
 
 | Variable | Environments | Purpose |
 |---|---|---|
 | `AWS_ACCOUNT_ID` | `test`, `prod` | Target account |
 | `AWS_DEPLOY_ROLE_ARN` | `test`, `prod` | Role assumed through OIDC |
 | `ALARM_EMAIL` (secret) | `test`, `prod` | Alarm notifications; synthesizing any environment fails without it |
+| `SIGNUP_ALLOWLIST` (secret) | `test`, `prod` | Comma-separated addresses that may sign up; synthesizing any environment fails without one |
 
 Each stage needs `/foundation/dns/zone-id` and `/foundation/dns/zone-name` in its account, and the prod stage also needs `/foundation/ses/identity-arn`. Never commit `.env`.
 

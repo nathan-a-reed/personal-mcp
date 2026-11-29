@@ -27,6 +27,27 @@ describe('loadConfig', () => {
     );
   });
 
+  it('requires at least one allowlisted address when it synthesizes an environment', () => {
+    expect(() => loadConfig({ ...exampleVariables, SIGNUP_ALLOWLIST: ' , ' })).toThrow(
+      'SIGNUP_ALLOWLIST must list at least one address to synthesize an environment.',
+    );
+  });
+
+  it('lowercases allowlisted addresses and drops duplicates', () => {
+    const config = loadConfig({
+      ...exampleVariables,
+      SIGNUP_ALLOWLIST: 'Owner@Example.com,owner@example.com , friend@example.com',
+    });
+
+    expect(config.signUpAllowlist).toEqual(['owner@example.com', 'friend@example.com']);
+  });
+
+  it('rejects an allowlist entry that is not an email address without echoing it', () => {
+    expect(() =>
+      loadConfig({ ...exampleVariables, SIGNUP_ALLOWLIST: 'owner@example.com;friend@example.com' }),
+    ).toThrow(/^SIGNUP_ALLOWLIST must be comma-separated email addresses; 1 entries are not\.$/);
+  });
+
   it('rejects an account ID that is not 12 digits', () => {
     expect(() => loadConfig({ ...exampleVariables, PROD_ACCOUNT_ID: '7777-8888-9999' })).toThrow(
       'PROD_ACCOUNT_ID must be a 12-digit AWS account ID.',

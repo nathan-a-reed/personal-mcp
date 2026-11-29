@@ -86,6 +86,15 @@ describe('MCP API', () => {
     }
   });
 
+  it('emails an alarm when the Pre sign-up trigger rejects a sign-up or fails', () => {
+    const [topic] = Object.keys(template.findResources('AWS::SNS::Topic'));
+    template.hasResourceProperties('AWS::CloudWatch::Alarm', {
+      MetricName: 'Errors',
+      AlarmDescription: Match.stringLikeRegexp('Pre sign-up'),
+      AlarmActions: [{ Ref: topic }],
+    });
+  });
+
   it('accepts alarm notifications only over TLS', () => {
     template.hasResourceProperties('AWS::SNS::TopicPolicy', {
       PolicyDocument: {

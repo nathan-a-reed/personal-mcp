@@ -1,4 +1,12 @@
-import { CfnOutput, Duration, RemovalPolicy, Stack, type StackProps } from 'aws-cdk-lib';
+import { fileURLToPath } from 'node:url';
+import {
+  CfnOutput,
+  Duration,
+  RemovalPolicy,
+  Stack,
+  Validations,
+  type StackProps,
+} from 'aws-cdk-lib';
 import {
   AccountRecovery,
   CfnManagedLoginBranding,
@@ -15,6 +23,8 @@ import {
   type CfnUserPool,
 } from 'aws-cdk-lib/aws-cognito';
 import type { ICertificate } from 'aws-cdk-lib/aws-certificatemanager';
+import { Architecture, Function as LambdaFunction, Runtime } from 'aws-cdk-lib/aws-lambda';
+import { LogGroup } from 'aws-cdk-lib/aws-logs';
 import { ARecord, RecordTarget } from 'aws-cdk-lib/aws-route53';
 import { UserPoolDomainTarget } from 'aws-cdk-lib/aws-route53-targets';
 import { StringParameter } from 'aws-cdk-lib/aws-ssm';
@@ -27,6 +37,9 @@ import {
   type UserPoolEmailConfig,
 } from '../config.ts';
 import { accountHostedZone } from '../constructs/account-hosted-zone.ts';
+import { pythonFunctionCode } from '../constructs/python-function-code.ts';
+
+const functionsDir = fileURLToPath(new URL('../../functions', import.meta.url));
 
 export interface AuthStackProps extends StackProps {
   readonly environmentConfig: EnvironmentConfig;
@@ -35,22 +48,53 @@ export interface AuthStackProps extends StackProps {
   readonly certificate: ICertificate;
   readonly claudeCallbackUrls: readonly string[];
   readonly mcpScope: McpScopeConfig;
+  /** Addresses that may sign up; anyone else is turned away by the Pre sign-up trigger. */
+  readonly signUpAllowlist: readonly string[];
 }
 
 /** The user pool and the app client Claude signs in with. Stateful. */
 export class AuthStack extends Stack {
   public readonly userPool: UserPool;
   public readonly claudeClient: UserPoolClient;
+  public readonly preSignUpFunction: LambdaFunction;
   /** Scope a token must grant to call the MCP server. */
   public readonly mcpScope: string;
 
   constructor(scope: Construct, id: string, props: AuthStackProps) {
     super(scope, id, props);
-    const { retainData, userPoolEmail } = props.environmentConfig;
+    const { retainData, userPoolEmail, logRetention } = props.environmentConfig;
+
+    // In SSM rather than the function's environment, so an address can be removed at once with
+    // put-parameter; the next deploy sets it back to SIGNUP_ALLOWLIST (ADR 0008).
+    const allowlist = new StringParameter(this, 'SignUpAllowlist', {
+      description: 'Email addresses that may sign up to personal-mcp, comma-separated',
+      stringValue: props.signUpAllowlist.join(','),
+    });
+    this.preSignUpFunction = new LambdaFunction(this, 'PreSignUpFunction', {
+      runtime: Runtime.PYTHON_3_15,
+      architecture: Architecture.ARM_64,
+      handler: 'pre_sign_up.handler.lambda_handler',
+      code: pythonFunctionCode(functionsDir, Runtime.PYTHON_3_15),
+      memorySize: 256,
+      // Cognito waits five seconds for a trigger.
+      timeout: Duration.seconds(5),
+      environment: {
+        ALLOWLIST_PARAMETER: allowlist.parameterName,
+        POWERTOOLS_SERVICE_NAME: 'personal-mcp',
+      },
+      logGroup: new LogGroup(this, 'PreSignUpFunctionLogs', { retention: logRetention }),
+    });
+    allowlist.grantRead(this.preSignUpFunction);
+    Validations.of(this.preSignUpFunction).acknowledge({
+      id: 'AwsSolutions::AwsSolutions-IAM4[Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]',
+      reason:
+        'AWSLambdaBasicExecutionRole only lets the function write its own logs; reading the allowlist is granted on that parameter alone.',
+    });
 
     this.userPool = new UserPool(this, 'UserPool', {
-      // Accounts are created by an administrator until sign-up is limited to an allowlist.
-      selfSignUpEnabled: false,
+      // Anyone may start a sign-up; the Pre sign-up trigger rejects addresses not on the allowlist.
+      selfSignUpEnabled: true,
+      lambdaTriggers: { preSignUp: this.preSignUpFunction },
       signInAliases: { email: true },
       signInCaseSensitive: false,
       autoVerify: { email: true },

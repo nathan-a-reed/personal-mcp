@@ -64,6 +64,11 @@ export interface PersonalMcpConfig {
   readonly apiThrottle: { readonly rateLimit: number; readonly burstLimit: number };
   /** Address that receives alarm notifications, from `ALARM_EMAIL`. Personal data, kept out of source. */
   readonly alarmEmail: string;
+  /**
+   * Addresses that may sign up, from `SIGNUP_ALLOWLIST` (comma-separated),
+   * lowercased. Personal data, kept out of source.
+   */
+  readonly signUpAllowlist: readonly string[];
 }
 
 export const accountIdVariables: Readonly<Record<EnvironmentName, string>> = {
@@ -92,6 +97,30 @@ function readAlarmEmail(variables: Variables, needed: boolean): string {
     throw new Error('ALARM_EMAIL must be an email address.');
   }
   return value;
+}
+
+const emailPattern = /^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/;
+
+function readSignUpAllowlist(variables: Variables, needed: boolean): string[] {
+  const addresses = (variables.SIGNUP_ALLOWLIST ?? '')
+    .split(',')
+    .map((address) => address.trim().toLowerCase())
+    .filter(Boolean);
+  if (addresses.length === 0) {
+    if (needed) {
+      throw new Error(
+        'SIGNUP_ALLOWLIST must list at least one address to synthesize an environment.',
+      );
+    }
+    return [];
+  }
+  const invalid = addresses.filter((address) => !emailPattern.test(address));
+  if (invalid.length > 0) {
+    throw new Error(
+      `SIGNUP_ALLOWLIST must be comma-separated email addresses; ${String(invalid.length)} entries are not.`,
+    );
+  }
+  return [...new Set(addresses)];
 }
 
 function readAccountId(variables: Variables, name: string): string | undefined {
@@ -157,6 +186,7 @@ export function loadConfig(variables: Variables): PersonalMcpConfig {
     mcpScope: { resourceServerId: 'personal-mcp', scopeName: 'mcp' },
     apiThrottle: { rateLimit: 10, burstLimit: 20 },
     alarmEmail: readAlarmEmail(variables, Object.keys(accounts).length > 0),
+    signUpAllowlist: readSignUpAllowlist(variables, Object.keys(accounts).length > 0),
   };
 }
 

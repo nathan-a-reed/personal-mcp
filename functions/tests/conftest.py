@@ -15,9 +15,11 @@ from mcp_server.settings import Settings
 
 # The handler module reads its settings at import, as Lambda does on a cold start.
 os.environ.setdefault("AWS_REGION", "us-east-1")
+os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
 os.environ.setdefault("USER_POOL_ID", "us-east-1_EXAMPLE")
 os.environ.setdefault("USER_POOL_CLIENT_ID", "example-client-id")
 os.environ.setdefault("REQUIRED_SCOPE", "personal-mcp/mcp")
+os.environ.setdefault("ALLOWLIST_PARAMETER", "/example/sign-up-allowlist")
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
