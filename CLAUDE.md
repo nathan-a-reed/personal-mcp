@@ -34,7 +34,7 @@ Issue types: Epic, Story, Task, Bug, Subtask
 ## Tech stack
 
 - Infrastructure: AWS CDK in TypeScript, strict mode
-- Auth: Cognito user pool with a public app client for Claude's hosted apps ([ADR 0003](docs/adr/0003-cognito-user-authentication.md), [ADR 0006](docs/adr/0006-claude-connector-client.md))
+- Auth: Cognito user pool with a public app client for Claude's hosted apps and a resource server named after the MCP URL ([ADR 0003](docs/adr/0003-cognito-user-authentication.md), [ADR 0006](docs/adr/0006-claude-connector-client.md), [ADR 0009](docs/adr/0009-mcp-url-as-resource-server.md))
 - Functions: Python 3.15 on AWS Lambda; the MCP server uses the official MCP Python SDK in stateless JSON mode behind Mangum ([ADR 0004](docs/adr/0004-serve-mcp-from-lambda.md)) and validates Cognito access tokens itself ([ADR 0005](docs/adr/0005-validate-cognito-tokens-in-the-function.md))
 - Testing: Vitest and CDK assertion tests; pytest for functions
 - CI/CD: GitHub Actions with OIDC; test on merge, prod by a manual run ([ADR 0002](docs/adr/0002-deploy-from-github-actions.md))
@@ -52,7 +52,7 @@ Node.js 24 runs the TypeScript directly through type stripping; there is no buil
 | `npm run typecheck` | `tsc` type check (no emit) |
 | `npm test` | Vitest tests |
 | `npm run synth` | `cdk synth '**'` with cdk-nag, so stacks inside stages are validated; bundles the functions with uv; needs `TEST_ACCOUNT_ID=444455556666 PROD_ACCOUNT_ID=777788889999 ALARM_EMAIL=alarms@example.com SIGNUP_ALLOWLIST=owner@example.com` or similar |
-| `node scripts/smoke-test.ts <mcp-url>` | Checks a deployed API's metadata and 401 challenge |
+| `node scripts/smoke-test.ts <mcp-url> [<claude-client-id>]` | Checks a deployed API's metadata and 401 challenge and, given the client ID, that sign-in starts as Claude starts it; from a proxied shell, set `NODE_USE_ENV_PROXY=1` |
 
 Functions, from `functions/` (uv installs the Python version in `.python-version`):
 

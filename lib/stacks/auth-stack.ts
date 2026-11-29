@@ -30,7 +30,7 @@ import { UserPoolDomainTarget } from 'aws-cdk-lib/aws-route53-targets';
 import { StringParameter } from 'aws-cdk-lib/aws-ssm';
 import type { Construct } from 'constructs';
 import {
-  mcpScopeName,
+  mcpUrl,
   type DomainConfig,
   type EnvironmentConfig,
   type McpScopeConfig,
@@ -145,17 +145,19 @@ export class AuthStack extends Stack {
       target: RecordTarget.fromAlias(new UserPoolDomainTarget(domain)),
     });
 
-    // Cognito access tokens have no audience, so a scope on a resource server marks
-    // tokens meant for the MCP server (ADR 0005).
+    // A scope on a resource server marks tokens meant for the MCP server (ADR 0005). Claude
+    // sends the MCP URL as the OAuth `resource`, and Cognito then grants only scopes of the
+    // resource server with that identifier (ADR 0009).
+    const resourceIdentifier = mcpUrl(`${apiLabel}.${zone.zoneName}`);
     const mcpServerScope = new ResourceServerScope({
       scopeName: props.mcpScope.scopeName,
       scopeDescription: 'Use the personal-mcp MCP server',
     });
     const resourceServer = this.userPool.addResourceServer('McpResourceServer', {
-      identifier: props.mcpScope.resourceServerId,
+      identifier: resourceIdentifier,
       scopes: [mcpServerScope],
     });
-    this.mcpScope = mcpScopeName(props.mcpScope);
+    this.mcpScope = `${resourceIdentifier}/${props.mcpScope.scopeName}`;
 
     // Claude connects as a pre-registered public client with PKCE: it is configured
     // with the client ID only (ADR 0006).

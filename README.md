@@ -53,6 +53,7 @@ Only addresses on the sign-up allowlist can create an account ([ADR 0008](docs/a
 - [ADR 0006](docs/adr/0006-claude-connector-client.md): register Claude's hosted apps as a public client with a scope that marks MCP tokens
 - [ADR 0007](docs/adr/0007-custom-domains.md): serve the API and sign-in pages on custom domains in the foundation's hosted zone
 - [ADR 0008](docs/adr/0008-sign-up-allowlist.md): limit self sign-up to an allowlist with a Pre sign-up trigger
+- [ADR 0009](docs/adr/0009-mcp-url-as-resource-server.md): name the MCP scope after the MCP URL, because Claude sends it as the OAuth resource
 
 ## Standards
 

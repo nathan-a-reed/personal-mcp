@@ -27,6 +27,7 @@ import { LogGroup, type RetentionDays } from 'aws-cdk-lib/aws-logs';
 import { Topic } from 'aws-cdk-lib/aws-sns';
 import { EmailSubscription } from 'aws-cdk-lib/aws-sns-subscriptions';
 import type { Construct } from 'constructs';
+import { mcpPath, mcpUrl } from '../config.ts';
 import { pythonFunctionCode } from '../constructs/python-function-code.ts';
 
 const functionsDir = fileURLToPath(new URL('../../functions', import.meta.url));
@@ -36,7 +37,7 @@ export interface ApiStackProps extends StackProps {
   readonly domainName: IDomainName;
   readonly userPoolId: string;
   readonly clientId: string;
-  /** Scope a token must grant, for example `personal-mcp/mcp`. */
+  /** Scope a token must grant, for example `https://personal-mcp.nathanreed.dev/mcp/mcp`. */
   readonly requiredScope: string;
   readonly logRetention: RetentionDays;
   readonly throttle: { readonly rateLimit: number; readonly burstLimit: number };
@@ -86,9 +87,9 @@ export class ApiStack extends Stack {
     const integration = new HttpLambdaIntegration('McpIntegration', this.mcpFunction);
     // Only MCP and its metadata reach the function; any other path is answered by API Gateway.
     const routes = [
-      ...this.api.addRoutes({ path: '/mcp', methods: [HttpMethod.ANY], integration }),
+      ...this.api.addRoutes({ path: mcpPath, methods: [HttpMethod.ANY], integration }),
       ...this.api.addRoutes({
-        path: '/.well-known/oauth-protected-resource/mcp',
+        path: `/.well-known/oauth-protected-resource${mcpPath}`,
         methods: [HttpMethod.GET],
         integration,
       }),
@@ -178,7 +179,7 @@ export class ApiStack extends Stack {
 
     new CfnOutput(this, 'McpUrl', {
       description: 'URL to add as a Claude connector',
-      value: `https://${props.domainName.name}/mcp`,
+      value: mcpUrl(props.domainName.name),
     });
   }
 }

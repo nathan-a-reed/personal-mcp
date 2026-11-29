@@ -37,9 +37,11 @@ export interface DomainConfig {
   readonly signInLabel: string;
 }
 
-/** The OAuth scope MCP clients request; Cognito names it `<resourceServerId>/<scopeName>`. */
+/**
+ * The OAuth scope MCP clients request. Cognito names it `<identifier>/<scopeName>`,
+ * where the identifier is the MCP URL (ADR 0009).
+ */
 export interface McpScopeConfig {
-  readonly resourceServerId: string;
   readonly scopeName: string;
 }
 
@@ -183,16 +185,22 @@ export function loadConfig(variables: Variables): PersonalMcpConfig {
       // Anthropic asks connectors to also allow this URL, which may replace the first.
       'https://claude.com/api/mcp/auth_callback',
     ],
-    mcpScope: { resourceServerId: 'personal-mcp', scopeName: 'mcp' },
+    mcpScope: { scopeName: 'mcp' },
     apiThrottle: { rateLimit: 10, burstLimit: 20 },
     alarmEmail: readAlarmEmail(variables, Object.keys(accounts).length > 0),
     signUpAllowlist: readSignUpAllowlist(variables, Object.keys(accounts).length > 0),
   };
 }
 
-/** The scope string in tokens and protected resource metadata, for example `personal-mcp/mcp`. */
-export function mcpScopeName(scope: McpScopeConfig): string {
-  return `${scope.resourceServerId}/${scope.scopeName}`;
+/** Path of the MCP endpoint on the API domain. */
+export const mcpPath = '/mcp';
+
+/**
+ * The MCP endpoint's URL, for example `https://personal-mcp.nathanreed.dev/mcp`.
+ * Clients send it as the OAuth `resource`, so it is also the resource server identifier.
+ */
+export function mcpUrl(apiHostName: string): string {
+  return `https://${apiHostName}${mcpPath}`;
 }
 
 /** Construct ID of the environment's stage, which is also its stack name segment. */

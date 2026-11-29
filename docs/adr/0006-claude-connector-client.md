@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Supersedes the callback URL and client description in [ADR 0003](0003-cognito-user-authentication.md).
+Accepted. Supersedes the callback URL and client description in [ADR 0003](0003-cognito-user-authentication.md). The resource server identifier is superseded by [ADR 0009](0009-mcp-url-as-resource-server.md).
 
 ## Context
 
