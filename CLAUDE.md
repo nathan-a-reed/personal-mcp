@@ -34,8 +34,10 @@ Issue types: Epic, Story, Task, Bug, Subtask
 ## Tech stack
 
 - Infrastructure: AWS CDK in TypeScript, strict mode
+- Auth: Cognito user pool with a public app client for Claude Code ([ADR 0003](docs/adr/0003-cognito-user-authentication.md))
 - Testing: Vitest and CDK assertion tests
-- Planned: Python Lambda functions behind an API Gateway HTTP API; MCP over Streamable HTTP in stateless mode; a Cognito user pool with a pre-registered app client for Claude Code; deploys through GitHub Actions with OIDC
+- CI/CD: GitHub Actions with OIDC; test on merge, prod by a manual run ([ADR 0002](docs/adr/0002-deploy-from-github-actions.md))
+- Planned: Python Lambda functions behind an API Gateway HTTP API; MCP over Streamable HTTP in stateless mode
 
 ## Commands
 
@@ -48,8 +50,7 @@ Node.js 24 runs the TypeScript directly through type stripping; there is no buil
 | `npm run lint` | ESLint |
 | `npm run typecheck` | `tsc` type check (no emit) |
 | `npm test` | Vitest tests |
-
-`cdk synth` and the deploy commands are added with the first stack.
+| `npm run synth` | `cdk synth` with cdk-nag; needs account IDs, for example `TEST_ACCOUNT_ID=444455556666 PROD_ACCOUNT_ID=777788889999` |
 
 ## Architecture
 
@@ -58,13 +59,18 @@ bin/app.ts                 Entry point
 lib/config.ts              Typed configuration; account IDs from TEST_ACCOUNT_ID and PROD_ACCOUNT_ID
 lib/personal-mcp-app.ts    Adds a stage for each environment that has an account ID
 lib/stages/                Stage for each environment
+lib/stacks/                Stacks; `AuthStack` (`PersonalMcp-<Stage>-Auth`, stateful) holds the user pool
 test/                      Tests
 docs/adr/                  Architecture decision records
 docs/standards/            Synced from engineering-standards
 ```
 
+Stacks: `PersonalMcp-Test-Auth` (construct path `Test/Auth`), `PersonalMcp-Prod-Auth` (`Prod/Auth`).
+
 Rules:
 
+- Environment differences live in `environments` in `lib/config.ts`, never in stage-name checks.
+- Shared resources from `aws-foundation` are read from `/foundation/` SSM parameters at deploy time, as the user pool's SES identity is.
 - Stack names come from `stackName()` and tags from `stackTags()` in `lib/config.ts`.
 - Use erasable TypeScript only (no enums, namespaces, or parameter properties); relative imports end in `.ts`.
 - cdk-nag v3 runs as a policy validation plugin on the app. Acknowledge findings on the specific resource with `Validations.of(resource).acknowledge({ id: 'AwsSolutions::AwsSolutions-<rule>', reason })`.
@@ -88,11 +94,18 @@ Rules:
 
 ## Configuration and secrets
 
-None yet. Variables will be documented in `.env.example`. Never commit `.env`.
+Deployment targets are GitHub environment variables; there are no secrets yet:
+
+| Variable | Environments | Purpose |
+|---|---|---|
+| `AWS_ACCOUNT_ID` | `test`, `prod` | Target account |
+| `AWS_DEPLOY_ROLE_ARN` | `test`, `prod` | Role assumed through OIDC |
+
+The prod stage also needs `/foundation/ses/identity-arn` in the prod account. Never commit `.env`.
 
 ## Pull requests
 
-- CI checks: `PR hygiene / PR hygiene`, `Quality`, `Tests`; they run on every pull request, and the `main` ruleset does not require them
+- CI checks: `PR hygiene / PR hygiene`, `Quality`, `Tests`, `Synth`; they run on every pull request, and the `main` ruleset does not require them
 - Merge strategy: squash merge
 
 ## Confluence page map
