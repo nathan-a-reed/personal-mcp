@@ -33,23 +33,42 @@ Issue types: Epic, Story, Task, Bug, Subtask
 
 ## Tech stack
 
-Planned; confirmed when the application is scaffolded:
-
 - Infrastructure: AWS CDK in TypeScript, strict mode
-- Functions: Python on AWS Lambda, behind an API Gateway HTTP API
-- MCP: Streamable HTTP in stateless mode
-- Auth: Amazon Cognito user pool with a pre-registered app client for Claude Code
-- CI/CD: GitHub Actions with OIDC
+- Testing: Vitest and CDK assertion tests
+- Planned: Python Lambda functions behind an API Gateway HTTP API; MCP over Streamable HTTP in stateless mode; a Cognito user pool with a pre-registered app client for Claude Code; deploys through GitHub Actions with OIDC
 
 ## Commands
 
-None yet. Commands are added with the application scaffold.
+Node.js 24 runs the TypeScript directly through type stripping; there is no build step.
+
+| Command | Purpose |
+|---|---|
+| `npm ci` | Install dependencies |
+| `npm run format:check` / `npm run format` | Check or apply Prettier formatting |
+| `npm run lint` | ESLint |
+| `npm run typecheck` | `tsc` type check (no emit) |
+| `npm test` | Vitest tests |
+
+`cdk synth` and the deploy commands are added with the first stack.
 
 ## Architecture
 
-The layout follows `docs/standards/aws.md` and is created with the scaffold.
+```
+bin/app.ts                 Entry point
+lib/config.ts              Typed configuration; account IDs from TEST_ACCOUNT_ID and PROD_ACCOUNT_ID
+lib/personal-mcp-app.ts    Adds a stage for each environment that has an account ID
+lib/stages/                Stage for each environment
+test/                      Tests
+docs/adr/                  Architecture decision records
+docs/standards/            Synced from engineering-standards
+```
 
 Rules:
+
+- Stack names come from `stackName()` and tags from `stackTags()` in `lib/config.ts`.
+- Use erasable TypeScript only (no enums, namespaces, or parameter properties); relative imports end in `.ts`.
+- cdk-nag v3 runs as a policy validation plugin on the app. Acknowledge findings on the specific resource with `Validations.of(resource).acknowledge({ id: 'AwsSolutions::AwsSolutions-<rule>', reason })`.
+- Tests build apps with `createTestApp()` from `test/fixtures.ts`, which loads the `cdk.json` feature flags so tests match `cdk synth`.
 
 - Shared AWS resources come from `aws-foundation` through the SSM contract in `docs/standards/aws.md`. Do not create or change them here.
 - This repository owns its users, authentication, and data stores.
@@ -73,7 +92,7 @@ None yet. Variables will be documented in `.env.example`. Never commit `.env`.
 
 ## Pull requests
 
-- Required CI checks: `PR hygiene / PR hygiene`; build and test checks are added with the scaffold
+- CI checks: `PR hygiene / PR hygiene`, `Quality`, `Tests`; they run on every pull request, and the `main` ruleset does not require them
 - Merge strategy: squash merge
 
 ## Confluence page map
