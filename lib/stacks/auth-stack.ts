@@ -155,6 +155,8 @@ export class AuthStack extends Stack {
     });
     const resourceServer = this.userPool.addResourceServer('McpResourceServer', {
       identifier: resourceIdentifier,
+      // The name defaults to the identifier, but a name may not contain a URL's `:` or `/`.
+      userPoolResourceServerName: 'personal-mcp',
       scopes: [mcpServerScope],
     });
     this.mcpScope = `${resourceIdentifier}/${props.mcpScope.scopeName}`;

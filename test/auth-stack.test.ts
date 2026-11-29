@@ -100,6 +100,15 @@ describe.each(environments)('user pool in %s', (environment) => {
     });
   });
 
+  it('gives the resource server a name Cognito accepts', () => {
+    const [server] = Object.values(
+      template.findResources('AWS::Cognito::UserPoolResourceServer'),
+    ) as { Properties: { Name: unknown } }[];
+
+    // Cognito's pattern for resource server names.
+    expect(server?.Properties.Name).toMatch(/^[\w\s+=,.@-]+$/);
+  });
+
   it('lets the Claude client request the MCP scope', () => {
     const [resourceServer] = Object.keys(
       template.findResources('AWS::Cognito::UserPoolResourceServer'),
