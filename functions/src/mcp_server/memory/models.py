@@ -1,7 +1,7 @@
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
 MAX_DEPTH = 6
 _SEGMENT = r"[a-z0-9][a-z0-9-]{0,63}"
@@ -36,3 +36,89 @@ class Folder(BaseModel):
     path: FolderPath
     description: FolderDescription
     updated_at: datetime
+
+
+MAX_BODY_BYTES = 32 * 1024
+MAX_FIELDS_BYTES = 8 * 1024
+MAX_GET_ENTRIES = 20
+
+RECORD_ID_RULES = (
+    "Record IDs are a folder path plus a name: 2-6 segments separated by '/', each 1-64 "
+    "characters of a-z, 0-9, and '-' that start with a letter or digit, such as "
+    "'profile/contact'. The first segment must be an existing top-level folder."
+)
+
+RecordId = Annotated[
+    str,
+    StringConstraints(pattern=rf"^{_SEGMENT}(/{_SEGMENT}){{1,{MAX_DEPTH - 1}}}$"),
+    Field(description=RECORD_ID_RULES),
+]
+Subject = Annotated[
+    str,
+    StringConstraints(min_length=1, max_length=200),
+    Field(description="A short description of the record, used to find it, in 1-200 characters."),
+]
+Tag = Annotated[str, StringConstraints(min_length=1, max_length=40)]
+Tags = Annotated[
+    list[Tag],
+    Field(max_length=10, description="Up to 10 keywords for search, each 1-40 characters."),
+]
+Body = Annotated[
+    str,
+    Field(description="The content to store, exactly as it should be returned. At most 32 KB."),
+]
+Fields = Annotated[
+    dict[str, JsonValue],
+    Field(description="Optional structured values, returned exactly as stored. At most 8 KB."),
+]
+Source = Annotated[
+    Literal["user_verbatim", "claude_written"],
+    Field(
+        description=(
+            "'user_verbatim' when the body is the user's own words, copied exactly; "
+            "'claude_written' when Claude wrote or summarized it."
+        )
+    ),
+]
+
+
+class RecordContent(BaseModel):
+    """What a caller writes; the server adds the version, timestamps, and hash."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: RecordId
+    subject: Subject
+    tags: Tags
+    body: Body
+    fields: Fields
+    source: Source
+
+
+class Record(RecordContent):
+    """One version of a record, exactly as stored."""
+
+    version: int
+    created_at: datetime
+    last_edited_at: datetime
+    sha256: str
+
+
+class GetResult(BaseModel):
+    records: list[Record] = Field(description="The records found, in the order requested.")
+    missing: list[str] = Field(description="Requested entries that do not exist.")
+
+
+class HistoryEntry(BaseModel):
+    version: int
+    edited_at: datetime
+    source: Source
+    subject: Subject
+    sha256: str
+
+
+class HistoryPage(BaseModel):
+    entries: list[HistoryEntry] = Field(description="Versions, newest first.")
+    next_cursor: str | None = Field(
+        description="Pass as `cursor` to list older versions; null when there are none."
+    )

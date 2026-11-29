@@ -1,17 +1,57 @@
-from collections.abc import Callable
+import hashlib
+import json
+import re
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import JsonValue, TypeAdapter, ValidationError
 
-from mcp_server.memory.errors import InvalidInputError, TopLevelFolderNotFoundError
-from mcp_server.memory.models import PATH_RULES, Folder, FolderDescription, FolderPath, top_level
+from mcp_server.memory.errors import (
+    InvalidInputError,
+    RecordNotFoundError,
+    TopLevelFolderNotFoundError,
+    VersionConflictError,
+)
+from mcp_server.memory.models import (
+    MAX_BODY_BYTES,
+    MAX_FIELDS_BYTES,
+    MAX_GET_ENTRIES,
+    PATH_RULES,
+    RECORD_ID_RULES,
+    Folder,
+    FolderDescription,
+    FolderPath,
+    GetResult,
+    HistoryEntry,
+    HistoryPage,
+    Record,
+    RecordContent,
+    RecordId,
+    top_level,
+)
 
 Clock = Callable[[], datetime]
 
+DEFAULT_HISTORY_LIMIT = 20
+MAX_HISTORY_LIMIT = 50
+
 
 class TopLevelFolderMissingError(Exception):
-    """Raised by a repository when a nested folder's top-level folder does not exist."""
+    """Raised by a repository when a write's top-level folder does not exist."""
+
+
+class RecordChangedError(Exception):
+    """Raised by a repository when a record is not at the version a write expected."""
+
+
+@dataclass(frozen=True)
+class RecordRef:
+    """A record's current version (`version` is None) or one past version."""
+
+    id: str
+    version: int | None = None
 
 
 class MemoryRepository(Protocol):
@@ -27,13 +67,51 @@ class MemoryRepository(Protocol):
         """
         ...
 
+    def current_record(self, user_id: str, record_id: str) -> Record | None:
+        """The record's current version, read with strong consistency."""
+        ...
+
+    def save_record(self, user_id: str, record: Record, expected_version: int | None) -> None:
+        """Store a new version as the current record, keeping every earlier version.
+
+        `expected_version` is None for a new record. Raises `RecordChangedError` if the
+        record is not at `expected_version`, and `TopLevelFolderMissingError` if its
+        top-level folder does not exist.
+        """
+        ...
+
+    def records(self, user_id: str, refs: Sequence[RecordRef]) -> dict[RecordRef, Record]:
+        """The records that exist among `refs`, which are distinct."""
+        ...
+
+    def history(
+        self, user_id: str, record_id: str, before_version: int | None, limit: int
+    ) -> list[HistoryEntry]:
+        """Up to `limit` versions older than `before_version`, newest first."""
+        ...
+
 
 _folder_path: TypeAdapter[str] = TypeAdapter(FolderPath)
 _folder_description: TypeAdapter[str] = TypeAdapter(FolderDescription)
+_record_id: TypeAdapter[str] = TypeAdapter(RecordId)
+_get_entry = re.compile(r"^(?P<id>[^@]+)(?:@(?P<version>[1-9][0-9]{0,9}))?$")
+
+
+def body_sha256(body: str) -> str:
+    """The hash stored with a record, so a reader can confirm the body is unchanged."""
+    return hashlib.sha256(body.encode()).hexdigest()
 
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def _utf8_size(text: str) -> int:
+    try:
+        return len(text.encode())
+    except UnicodeEncodeError as exc:
+        # JSON can carry lone surrogates, which no storage format accepts.
+        raise InvalidInputError("Text must be valid Unicode.") from exc
 
 
 def _validate(adapter: TypeAdapter[str], value: str, rules: str) -> str:
@@ -66,3 +144,138 @@ class MemoryService:
             existing = self._repository.top_level_folders(user_id)
             raise TopLevelFolderNotFoundError(folder_name, existing) from exc
         return folder
+
+    def put_record(
+        self,
+        user_id: str,
+        record_id: str,
+        *,
+        subject: str,
+        body: str,
+        source: str,
+        tags: Sequence[str] = (),
+        fields: dict[str, JsonValue] | None = None,
+        expected_version: int | None = None,
+    ) -> Record:
+        """Create a record, or update it if `expected_version` is its current version."""
+        content = self._record_content(record_id, subject, body, source, tags, fields or {})
+        current = self._repository.current_record(user_id, content.id)
+        self._check_version(content.id, current, expected_version)
+        now = self._clock()
+        record = Record(
+            **content.model_dump(),
+            version=1 if current is None else current.version + 1,
+            created_at=now if current is None else current.created_at,
+            last_edited_at=now,
+            sha256=body_sha256(content.body),
+        )
+        try:
+            self._repository.save_record(user_id, record, expected_version)
+        except RecordChangedError as exc:
+            # Another write landed between the read and this one.
+            latest = self._repository.current_record(user_id, content.id)
+            if latest is None:
+                raise RecordNotFoundError(content.id) from exc
+            raise VersionConflictError(content.id, latest.version) from exc
+        except TopLevelFolderMissingError as exc:
+            folder_name = top_level(content.id)
+            existing = self._repository.top_level_folders(user_id)
+            raise TopLevelFolderNotFoundError(folder_name, existing) from exc
+        return record
+
+    def get_records(self, user_id: str, entries: Sequence[str]) -> GetResult:
+        """The records named by `entries`, each `id` or `id@version`, exactly as stored."""
+        if not 1 <= len(entries) <= MAX_GET_ENTRIES:
+            raise InvalidInputError(f"Ask for 1-{MAX_GET_ENTRIES} records at a time.")
+        refs = [self._parse_entry(entry) for entry in entries]
+        found = self._repository.records(user_id, list(dict.fromkeys(refs)))
+        records: list[Record] = []
+        missing: list[str] = []
+        for entry, ref in zip(entries, refs, strict=True):
+            if ref in found:
+                records.append(found[ref])
+            else:
+                missing.append(entry)
+        return GetResult(records=records, missing=missing)
+
+    def history(
+        self,
+        user_id: str,
+        record_id: str,
+        cursor: str | None = None,
+        limit: int = DEFAULT_HISTORY_LIMIT,
+    ) -> HistoryPage:
+        """A record's versions, newest first, one page at a time."""
+        record_id = _validate(_record_id, record_id, RECORD_ID_RULES)
+        if not 1 <= limit <= MAX_HISTORY_LIMIT:
+            raise InvalidInputError(f"limit must be 1-{MAX_HISTORY_LIMIT}.")
+        before_version = self._parse_cursor(cursor)
+        # One extra entry shows whether another page follows.
+        entries = self._repository.history(user_id, record_id, before_version, limit + 1)
+        if not entries and before_version is None:
+            raise RecordNotFoundError(record_id)
+        page = entries[:limit]
+        has_more = len(entries) > limit
+        return HistoryPage(
+            entries=page, next_cursor=str(page[-1].version) if has_more and page else None
+        )
+
+    @staticmethod
+    def _record_content(
+        record_id: str,
+        subject: str,
+        body: str,
+        source: str,
+        tags: Sequence[str],
+        fields: dict[str, JsonValue],
+    ) -> RecordContent:
+        record_id = _validate(_record_id, record_id, RECORD_ID_RULES)
+        if _utf8_size(body) > MAX_BODY_BYTES:
+            raise InvalidInputError("Bodies are at most 32 KB.")
+        if _utf8_size(json.dumps(fields, ensure_ascii=False)) > MAX_FIELDS_BYTES:
+            raise InvalidInputError("fields are at most 8 KB as JSON.")
+        try:
+            return RecordContent(
+                id=record_id,
+                subject=subject,
+                tags=list(tags),
+                body=body,
+                fields=fields,
+                source=source,  # type: ignore[arg-type]  # Validated against the Literal here.
+            )
+        except ValidationError as exc:
+            names = sorted({str(error["loc"][0]) for error in exc.errors() if error["loc"]})
+            raise InvalidInputError(
+                f"Invalid {', '.join(names)}. Subjects are 1-200 characters; there are at most "
+                "10 tags of 1-40 characters; source is 'user_verbatim' or 'claude_written'."
+            ) from exc
+
+    @staticmethod
+    def _check_version(
+        record_id: str, current: Record | None, expected_version: int | None
+    ) -> None:
+        if expected_version is None:
+            if current is not None:
+                raise VersionConflictError(record_id, current.version)
+            return
+        if current is None:
+            raise RecordNotFoundError(record_id)
+        if current.version != expected_version:
+            raise VersionConflictError(record_id, current.version)
+
+    @staticmethod
+    def _parse_entry(entry: str) -> RecordRef:
+        match = _get_entry.match(entry)
+        if match is None:
+            raise InvalidInputError(f"Entries are 'id' or 'id@version'. {RECORD_ID_RULES}")
+        record_id = _validate(_record_id, match["id"], RECORD_ID_RULES)
+        version = match["version"]
+        return RecordRef(record_id, int(version) if version else None)
+
+    @staticmethod
+    def _parse_cursor(cursor: str | None) -> int | None:
+        if cursor is None:
+            return None
+        if not cursor.isdigit() or int(cursor) < 1:
+            raise InvalidInputError("cursor must be a next_cursor from memory_history.")
+        return int(cursor)

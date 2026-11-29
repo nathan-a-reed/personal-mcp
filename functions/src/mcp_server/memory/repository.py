@@ -1,14 +1,33 @@
-from typing import TYPE_CHECKING
+import json
+from collections.abc import Mapping, Sequence
+from datetime import datetime
+from typing import TYPE_CHECKING, cast
 
-from mcp_server.memory.models import Folder, top_level
-from mcp_server.memory.service import TopLevelFolderMissingError
+from mcp_server.memory.models import Folder, HistoryEntry, Record, top_level
+from mcp_server.memory.service import (
+    RecordChangedError,
+    RecordRef,
+    TopLevelFolderMissingError,
+)
 
 if TYPE_CHECKING:
     from mypy_boto3_dynamodb.client import DynamoDBClient
-    from mypy_boto3_dynamodb.type_defs import UpdateTypeDef
+    from mypy_boto3_dynamodb.type_defs import (
+        AttributeValueTypeDef,
+        KeysAndAttributesTypeDef,
+        UpdateTypeDef,
+    )
+
+    Item = Mapping[str, AttributeValueTypeDef]
 
 # Key layout from ADR 0010. Every item of a user shares one partition key.
 _FOLDER_PREFIX = "DIR#"
+_RECORD_PREFIX = "REC#"
+_VERSION_PREFIX = "VER#"
+# Zero-padded, so versions sort in order as strings.
+_VERSION_DIGITS = 10
+# BatchGetItem can leave keys unprocessed under load; retrying a few times is enough.
+_BATCH_GET_ATTEMPTS = 3
 
 
 def _user_key(user_id: str) -> str:
@@ -17,6 +36,52 @@ def _user_key(user_id: str) -> str:
 
 def _folder_key(user_id: str, path: str) -> dict[str, dict[str, str]]:
     return {"pk": {"S": _user_key(user_id)}, "sk": {"S": f"{_FOLDER_PREFIX}{path}"}}
+
+
+def _record_sort_key(record_id: str) -> str:
+    return f"{_RECORD_PREFIX}{record_id}"
+
+
+def _version_sort_key(record_id: str, version: int) -> str:
+    return f"{_VERSION_PREFIX}{record_id}#{version:0{_VERSION_DIGITS}d}"
+
+
+def _ref_sort_key(ref: RecordRef) -> str:
+    if ref.version is None:
+        return _record_sort_key(ref.id)
+    return _version_sort_key(ref.id, ref.version)
+
+
+def _record_attributes(record: Record) -> dict[str, AttributeValueTypeDef]:
+    # `fields` is stored as JSON text, so its values come back exactly as written
+    # instead of passing through DynamoDB's number and map types.
+    return {
+        "id": {"S": record.id},
+        "subject": {"S": record.subject},
+        "tags": {"L": [{"S": tag} for tag in record.tags]},
+        "body": {"S": record.body},
+        "fieldsJson": {"S": json.dumps(record.fields, ensure_ascii=False)},
+        "source": {"S": record.source},
+        "version": {"N": str(record.version)},
+        "createdAt": {"S": record.created_at.isoformat()},
+        "lastEditedAt": {"S": record.last_edited_at.isoformat()},
+        "sha256": {"S": record.sha256},
+    }
+
+
+def _record(item: Item) -> Record:
+    return Record(
+        id=item["id"]["S"],
+        subject=item["subject"]["S"],
+        tags=[tag["S"] for tag in item["tags"]["L"]],
+        body=item["body"]["S"],
+        fields=json.loads(item["fieldsJson"]["S"]),
+        source=item["source"]["S"],  # type: ignore[arg-type]  # Validated by the model.
+        version=int(item["version"]["N"]),
+        created_at=datetime.fromisoformat(item["createdAt"]["S"]),
+        last_edited_at=datetime.fromisoformat(item["lastEditedAt"]["S"]),
+        sha256=item["sha256"]["S"],
+    )
 
 
 class DynamoDbMemoryRepository:
@@ -81,3 +146,134 @@ class DynamoDbMemoryRepository:
             if len(reasons) > 1 and reasons[1].get("Code") == "ConditionalCheckFailed":
                 raise TopLevelFolderMissingError from exc
             raise
+
+    def current_record(self, user_id: str, record_id: str) -> Record | None:
+        item = self._client.get_item(
+            TableName=self._table_name,
+            Key={"pk": {"S": _user_key(user_id)}, "sk": {"S": _record_sort_key(record_id)}},
+            ConsistentRead=True,
+        ).get("Item")
+        return _record(item) if item else None
+
+    def save_record(self, user_id: str, record: Record, expected_version: int | None) -> None:
+        pk: AttributeValueTypeDef = {"S": _user_key(user_id)}
+        attributes = _record_attributes(record)
+        if expected_version is None:
+            current_condition: dict[str, object] = {
+                "ConditionExpression": "attribute_not_exists(pk)"
+            }
+        else:
+            current_condition = {
+                "ConditionExpression": "version = :expected",
+                "ExpressionAttributeValues": {":expected": {"N": str(expected_version)}},
+            }
+        try:
+            self._client.transact_write_items(
+                TransactItems=[
+                    {
+                        "Put": {
+                            "TableName": self._table_name,
+                            "Item": {
+                                "pk": pk,
+                                "sk": {"S": _record_sort_key(record.id)},
+                                # Only live current records are indexed for listing and search.
+                                "activePath": {"S": record.id},
+                                **attributes,
+                            },
+                            **current_condition,  # type: ignore[typeddict-item]
+                        }
+                    },
+                    {
+                        "Put": {
+                            "TableName": self._table_name,
+                            "Item": {
+                                "pk": pk,
+                                "sk": {"S": _version_sort_key(record.id, record.version)},
+                                **attributes,
+                            },
+                            "ConditionExpression": "attribute_not_exists(pk)",
+                        }
+                    },
+                    {
+                        "ConditionCheck": {
+                            "TableName": self._table_name,
+                            "Key": _folder_key(user_id, top_level(record.id)),
+                            "ConditionExpression": "attribute_exists(pk)",
+                        }
+                    },
+                ]
+            )
+        except self._client.exceptions.TransactionCanceledException as exc:
+            codes = [reason.get("Code") for reason in exc.response.get("CancellationReasons", [])]
+            if len(codes) == 3 and codes[2] == "ConditionalCheckFailed":
+                raise TopLevelFolderMissingError from exc
+            if "ConditionalCheckFailed" in codes[:2]:
+                raise RecordChangedError from exc
+            raise
+
+    def records(self, user_id: str, refs: Sequence[RecordRef]) -> dict[RecordRef, Record]:
+        by_sort_key = {_ref_sort_key(ref): ref for ref in refs}
+        found: dict[RecordRef, Record] = {}
+        request: dict[str, KeysAndAttributesTypeDef] = {
+            self._table_name: {
+                "Keys": [
+                    {"pk": {"S": _user_key(user_id)}, "sk": {"S": sort_key}}
+                    for sort_key in by_sort_key
+                ],
+                "ConsistentRead": True,
+            }
+        }
+        for _ in range(_BATCH_GET_ATTEMPTS):
+            response = self._client.batch_get_item(RequestItems=request)
+            for item in response.get("Responses", {}).get(self._table_name, []):
+                found[by_sort_key[item["sk"]["S"]]] = _record(item)
+            unprocessed = response.get("UnprocessedKeys", {})
+            if not unprocessed:
+                return found
+            # The unprocessed keys come back in the shape the request takes.
+            request = cast("dict[str, KeysAndAttributesTypeDef]", unprocessed)
+        raise RuntimeError("DynamoDB left keys unprocessed after retries.")
+
+    def history(
+        self, user_id: str, record_id: str, before_version: int | None, limit: int
+    ) -> list[HistoryEntry]:
+        highest = 10**_VERSION_DIGITS - 1 if before_version is None else before_version - 1
+        if highest < 1:
+            return []
+        entries: list[HistoryEntry] = []
+        query: dict[str, object] = {
+            "TableName": self._table_name,
+            "KeyConditionExpression": "pk = :pk AND sk BETWEEN :lowest AND :highest",
+            "ExpressionAttributeValues": {
+                ":pk": {"S": _user_key(user_id)},
+                ":lowest": {"S": _version_sort_key(record_id, 1)},
+                ":highest": {"S": _version_sort_key(record_id, highest)},
+            },
+            "ExpressionAttributeNames": {
+                "#version": "version",
+                "#editedAt": "lastEditedAt",
+                "#source": "source",
+                "#subject": "subject",
+                "#sha256": "sha256",
+            },
+            "ProjectionExpression": "#version, #editedAt, #source, #subject, #sha256",
+            "ScanIndexForward": False,
+        }
+        # A page can stop at 1 MB before reaching the limit, so keep reading until it does.
+        while len(entries) < limit:
+            response = self._client.query(**query, Limit=limit - len(entries))  # type: ignore[arg-type]
+            entries.extend(
+                HistoryEntry(
+                    version=int(item["version"]["N"]),
+                    edited_at=datetime.fromisoformat(item["lastEditedAt"]["S"]),
+                    source=item["source"]["S"],  # type: ignore[arg-type]  # Validated by the model.
+                    subject=item["subject"]["S"],
+                    sha256=item["sha256"]["S"],
+                )
+                for item in response.get("Items", [])
+            )
+            last_key = response.get("LastEvaluatedKey")
+            if not last_key:
+                break
+            query["ExclusiveStartKey"] = last_key
+        return entries
