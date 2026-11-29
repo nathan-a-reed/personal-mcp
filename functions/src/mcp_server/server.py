@@ -20,7 +20,9 @@ INSTRUCTIONS = """\
 This server holds the user's memory: records stored exactly as the user or Claude wrote them, \
 in folders such as profile/contact.
 
-- When a task needs information about the user, check memory before asking or guessing.
+- When a task needs information about the user, check memory before asking or guessing. \
+Start with memory_list to see the folders, then memory_search or memory_list to find \
+records, and memory_get to read them.
 - Use stored values exactly as returned. Do not paraphrase them, and never fill gaps with \
 guesses; if something is missing, ask the user.
 - Store, change, or delete records only when the user asks. Store the user's own words \

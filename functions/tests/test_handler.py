@@ -235,7 +235,7 @@ def test_one_user_cannot_describe_a_folder_under_another_users_top_level_folder(
     assert result["isError"] is True
     assert "none yet" in result["content"][0]["text"]
     assert repository.top_level_folders("other-user") == []
-    assert list(repository.folders[USER_ID]) == ["profile"]
+    assert list(repository.folders_by_user[USER_ID]) == ["profile"]
 
 
 def test_logs_tool_calls_without_paths_or_descriptions(
@@ -453,3 +453,46 @@ def test_keeps_the_largest_record_response_inside_lambdas_response_limit(
 
     assert tool_result(response)["isError"] is False
     assert len(json.dumps(response)) < LAMBDA_RESPONSE_LIMIT
+
+
+def test_browses_and_searches_memory_through_mcp(
+    invoke: Invoke, http_event: EventFactory, make_token: TokenFactory
+) -> None:
+    token = make_token()
+    call(
+        invoke,
+        http_event,
+        token,
+        "memory_describe_folder",
+        {"path": "profile", "description": "Me."},
+    )
+    call(
+        invoke,
+        http_event,
+        token,
+        "memory_put",
+        {
+            "id": "profile/contact",
+            "subject": "Contact details",
+            "body": "b",
+            "source": "user_verbatim",
+        },
+    )
+
+    listing = call(invoke, http_event, token, "memory_list", {})
+    found = call(invoke, http_event, token, "memory_search", {"query": "contact"})
+
+    assert listing["structuredContent"]["folders"][0]["path"] == "profile"
+    assert listing["structuredContent"]["folders"][0]["description"] == "Me."
+    assert [r["id"] for r in found["structuredContent"]["results"]] == ["profile/contact"]
+    assert "body" not in found["structuredContent"]["results"][0]
+
+
+def test_marks_browsing_and_search_as_read_only(
+    invoke: Invoke, http_event: EventFactory, make_token: TokenFactory
+) -> None:
+    response = invoke(http_event(body=LIST_TOOLS, headers=bearer(make_token())))
+
+    annotations = {tool["name"]: tool["annotations"] for tool in tool_result(response)["tools"]}
+    assert annotations["memory_list"]["readOnlyHint"] is True
+    assert annotations["memory_search"]["readOnlyHint"] is True

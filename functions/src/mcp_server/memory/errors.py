@@ -52,3 +52,14 @@ class BodyIntegrityError(MemoryBankError):
             f"The stored body of '{entry}' failed its integrity check, so it was not returned. "
             "Tell the user; an earlier version may still be intact (see memory_history)."
         )
+
+
+class FolderNotFoundError(MemoryBankError):
+    """A listing named a folder that has no description and no records."""
+
+    def __init__(self, path: str, top_level_folders: Sequence[str]) -> None:
+        names = ", ".join(sorted(top_level_folders)) if top_level_folders else "none yet"
+        super().__init__(
+            f"The folder '{path}' has no records or description. Top-level folders: {names}. "
+            "Call memory_list without a path to see them."
+        )

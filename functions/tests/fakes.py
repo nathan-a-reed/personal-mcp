@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 
-from mcp_server.memory.models import Folder, HistoryEntry, top_level
+from mcp_server.memory.models import Folder, HistoryEntry, IndexEntry, top_level
 from mcp_server.memory.service import (
     RecordChangedError,
     RecordRef,
@@ -26,15 +26,15 @@ class InMemoryMemoryRepository:
     """Keeps each user's memory in dictionaries, with the same rules as the DynamoDB adapter."""
 
     def __init__(self) -> None:
-        self.folders: dict[str, dict[str, Folder]] = {}
+        self.folders_by_user: dict[str, dict[str, Folder]] = {}
         self.current: dict[str, dict[str, StoredRecord]] = {}
         self.versions: dict[str, dict[tuple[str, int], StoredRecord]] = {}
 
     def top_level_folders(self, user_id: str) -> list[str]:
-        return [path for path in self.folders.get(user_id, {}) if "/" not in path]
+        return [path for path in self.folders_by_user.get(user_id, {}) if "/" not in path]
 
     def save_folder(self, user_id: str, folder: Folder) -> None:
-        folders = self.folders.setdefault(user_id, {})
+        folders = self.folders_by_user.setdefault(user_id, {})
         folder_name = top_level(folder.path)
         if folder_name != folder.path and folder_name not in folders:
             raise TopLevelFolderMissingError
@@ -48,7 +48,7 @@ class InMemoryMemoryRepository:
         current = self.current_record(user_id, record.id)
         if (current.record.version if current else None) != expected_version:
             raise RecordChangedError
-        if top_level(record.id) not in self.folders.get(user_id, {}):
+        if top_level(record.id) not in self.folders_by_user.get(user_id, {}):
             raise TopLevelFolderMissingError
         self.current.setdefault(user_id, {})[record.id] = stored
         self.versions.setdefault(user_id, {})[(record.id, record.version)] = stored
@@ -85,6 +85,25 @@ class InMemoryMemoryRepository:
                 sha256=record.sha256,
             )
             for record in versions[:limit]
+        ]
+
+    def index_entries(self, user_id: str, path: str | None) -> list[IndexEntry]:
+        return [
+            IndexEntry(
+                id=stored.record.id,
+                subject=stored.record.subject,
+                tags=stored.record.tags,
+                last_edited_at=stored.record.last_edited_at,
+            )
+            for stored in self.current.get(user_id, {}).values()
+            if path is None or stored.record.id.startswith(f"{path}/")
+        ]
+
+    def folders(self, user_id: str, path: str | None) -> list[Folder]:
+        return [
+            folder
+            for folder in self.folders_by_user.get(user_id, {}).values()
+            if path is None or folder.path == path or folder.path.startswith(f"{path}/")
         ]
 
 

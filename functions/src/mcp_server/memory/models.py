@@ -128,3 +128,42 @@ class HistoryPage(BaseModel):
     next_cursor: str | None = Field(
         description="Pass as `cursor` to list older versions; null when there are none."
     )
+
+
+class IndexEntry(BaseModel):
+    """What listing and search know about a live record, without its body."""
+
+    id: str
+    subject: str
+    tags: list[str]
+    last_edited_at: datetime
+
+
+class FolderSummary(BaseModel):
+    path: str
+    description: str | None = Field(description="Null when the folder has no description.")
+    record_count: int = Field(description="Records anywhere under the folder.")
+    last_edited_at: datetime | None = Field(description="The newest record edit under it.")
+
+
+class RecordSummary(BaseModel):
+    id: str
+    subject: str
+    last_edited_at: datetime
+
+
+class Listing(BaseModel):
+    path: str | None = Field(description="The folder listed; null for the top level.")
+    description: str | None = Field(description="The listed folder's description, if any.")
+    folders: list[FolderSummary] = Field(description="Folders directly inside, by path.")
+    records: list[RecordSummary] = Field(description="Records directly inside, by ID.")
+    next_cursor: str | None = Field(
+        description="Pass as `cursor` for the rest of the listing; null when there is no more."
+    )
+
+
+class SearchPage(BaseModel):
+    results: list[IndexEntry] = Field(description="Matching records, most recently edited first.")
+    next_cursor: str | None = Field(
+        description="Pass as `cursor` for more results; null when there are no more."
+    )

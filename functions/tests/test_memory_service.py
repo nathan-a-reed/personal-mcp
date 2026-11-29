@@ -1,5 +1,5 @@
 import hashlib
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -7,6 +7,7 @@ from pydantic import JsonValue
 
 from mcp_server.memory.errors import (
     BodyIntegrityError,
+    FolderNotFoundError,
     InvalidInputError,
     RecordNotFoundError,
     TopLevelFolderNotFoundError,
@@ -54,7 +55,7 @@ def test_describes_a_nested_folder_under_an_existing_top_level_folder(
 
     service.describe_folder(USER, "profile/work-history", "Past roles, one record each.")
 
-    assert "profile/work-history" in repository.folders[USER]
+    assert "profile/work-history" in repository.folders_by_user[USER]
 
 
 def test_rejects_a_nested_folder_whose_top_level_folder_does_not_exist(
@@ -84,7 +85,7 @@ def test_replaces_a_folder_description(
 
     service.describe_folder(USER, "profile", "Second description.")
 
-    assert repository.folders[USER]["profile"].description == "Second description."
+    assert repository.folders_by_user[USER]["profile"].description == "Second description."
 
 
 @pytest.mark.parametrize(
@@ -465,3 +466,160 @@ def test_refuses_to_return_more_than_256_kb_of_bodies_at_once(
 
     with pytest.raises(InvalidInputError, match="ask for fewer"):
         with_profile.get_records(USER, ["profile/one", "profile/two"])
+
+
+class TickingClock:
+    """Advances a minute on every reading, so each write has its own edit time."""
+
+    def __init__(self) -> None:
+        self.now = NOW
+
+    def __call__(self) -> datetime:
+        self.now += timedelta(minutes=1)
+        return self.now
+
+
+@pytest.fixture
+def browsable(repository: InMemoryMemoryRepository, bodies: InMemoryBodyStore) -> MemoryService:
+    """profile (described), conventions (described, empty), and a nested folder."""
+    service = MemoryService(repository, bodies, clock=TickingClock())
+    service.describe_folder(USER, "profile", "About the user.")
+    service.describe_folder(USER, "conventions", "Coding conventions.")
+    service.describe_folder(USER, "profile/work-history", "One record per role.")
+    for record_id, subject, tags in [
+        ("profile/contact", "Contact details", ["email", "phone"]),
+        ("profile/work-history/acme", "Engineer at Acme", ["role"]),
+        ("profile/work-history/globex", "Lead at Globex", ["role", "lead"]),
+        ("profile/education", "Degree and courses", []),
+    ]:
+        service.put_record(
+            USER, record_id, subject=subject, body="b", source="user_verbatim", tags=tags
+        )
+    return service
+
+
+def test_lists_top_level_folders_with_descriptions_counts_and_last_edits(
+    browsable: MemoryService,
+) -> None:
+    listing = browsable.list_folder(USER)
+
+    assert listing.path is None
+    assert listing.records == []
+    assert [(f.path, f.description, f.record_count) for f in listing.folders] == [
+        ("conventions", "Coding conventions.", 0),
+        ("profile", "About the user.", 4),
+    ]
+    assert listing.folders[0].last_edited_at is None
+    assert listing.folders[1].last_edited_at is not None
+
+
+def test_lists_a_folders_subfolders_and_records(browsable: MemoryService) -> None:
+    listing = browsable.list_folder(USER, "profile")
+
+    assert listing.description == "About the user."
+    assert [(f.path, f.description, f.record_count) for f in listing.folders] == [
+        ("profile/work-history", "One record per role.", 2)
+    ]
+    assert [record.id for record in listing.records] == ["profile/contact", "profile/education"]
+
+
+def test_lists_a_nested_folder(browsable: MemoryService) -> None:
+    listing = browsable.list_folder(USER, "profile/work-history")
+
+    assert listing.folders == []
+    assert [record.subject for record in listing.records] == [
+        "Engineer at Acme",
+        "Lead at Globex",
+    ]
+
+
+def test_lists_a_folder_that_has_records_but_no_description(browsable: MemoryService) -> None:
+    browsable.put_record(
+        USER, "profile/skills/python", subject="Python", body="b", source="claude_written"
+    )
+
+    listing = browsable.list_folder(USER, "profile")
+
+    skills = next(f for f in listing.folders if f.path == "profile/skills")
+    assert (skills.description, skills.record_count) == (None, 1)
+
+
+def test_reports_a_folder_that_does_not_exist(browsable: MemoryService) -> None:
+    with pytest.raises(FolderNotFoundError, match="Top-level folders: conventions, profile"):
+        browsable.list_folder(USER, "projects")
+
+
+def test_pages_through_folders_then_records(browsable: MemoryService) -> None:
+    first = browsable.list_folder(USER, "profile", limit=2)
+    second = browsable.list_folder(USER, "profile", cursor=first.next_cursor, limit=2)
+
+    assert [f.path for f in first.folders] == ["profile/work-history"]
+    assert [r.id for r in first.records] == ["profile/contact"]
+    assert first.next_cursor is not None
+    assert second.folders == []
+    assert [r.id for r in second.records] == ["profile/education"]
+    assert second.next_cursor is None
+
+
+def test_searches_newest_first_by_default(browsable: MemoryService) -> None:
+    page = browsable.search(USER)
+
+    assert [entry.id for entry in page.results] == [
+        "profile/education",
+        "profile/work-history/globex",
+        "profile/work-history/acme",
+        "profile/contact",
+    ]
+
+
+def test_requires_every_query_term_ignoring_case(browsable: MemoryService) -> None:
+    page = browsable.search(USER, "ACME engineer")
+
+    assert [entry.id for entry in page.results] == ["profile/work-history/acme"]
+
+
+def test_matches_query_terms_in_ids_subjects_and_tags(browsable: MemoryService) -> None:
+    by_id = browsable.search(USER, "globex")
+    by_subject = browsable.search(USER, "degree")
+    by_tag = browsable.search(USER, "phone")
+
+    assert [e.id for e in by_id.results] == ["profile/work-history/globex"]
+    assert [e.id for e in by_subject.results] == ["profile/education"]
+    assert [e.id for e in by_tag.results] == ["profile/contact"]
+
+
+def test_requires_every_given_tag(browsable: MemoryService) -> None:
+    page = browsable.search(USER, tags=["Role", "lead"])
+
+    assert [entry.id for entry in page.results] == ["profile/work-history/globex"]
+
+
+def test_searches_within_a_folder(browsable: MemoryService) -> None:
+    page = browsable.search(USER, path="profile/work-history")
+
+    assert sorted(entry.id for entry in page.results) == [
+        "profile/work-history/acme",
+        "profile/work-history/globex",
+    ]
+
+
+def test_pages_through_search_results(browsable: MemoryService) -> None:
+    first = browsable.search(USER, limit=3)
+    second = browsable.search(USER, cursor=first.next_cursor, limit=3)
+
+    assert len(first.results) == 3
+    assert [entry.id for entry in second.results] == ["profile/contact"]
+    assert second.next_cursor is None
+
+
+@pytest.mark.parametrize("limit", [0, 51])
+def test_rejects_a_search_limit_outside_1_to_50(browsable: MemoryService, limit: int) -> None:
+    with pytest.raises(InvalidInputError, match="1-50"):
+        browsable.search(USER, limit=limit)
+
+
+def test_one_user_cannot_list_or_search_another_users_records(browsable: MemoryService) -> None:
+    assert browsable.list_folder("user-b").folders == []
+    assert browsable.search("user-b").results == []
+    with pytest.raises(FolderNotFoundError):
+        browsable.list_folder("user-b", "profile")

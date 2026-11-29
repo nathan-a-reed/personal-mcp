@@ -19,8 +19,10 @@ from mcp_server.memory.models import (
     FolderPath,
     GetResult,
     HistoryPage,
+    Listing,
     Record,
     RecordId,
+    SearchPage,
     Source,
     Subject,
     Tags,
@@ -139,6 +141,35 @@ def register_tools(server: MCPServer, memory: MemoryService) -> None:
     ) -> GetResult:
         return memory.get_records(current_user_id(), ids)
 
+    def memory_list(
+        path: Annotated[
+            FolderPath | None,
+            Field(description="The folder to list; omit for the top-level folders."),
+        ] = None,
+        cursor: Annotated[str | None, Field(description="next_cursor from the last call.")] = None,
+        limit: Annotated[int, Field(ge=1, le=100, description="Entries per page.")] = 50,
+    ) -> Listing:
+        return memory.list_folder(current_user_id(), path, cursor, limit)
+
+    def memory_search(
+        query: Annotated[
+            str | None,
+            Field(
+                description=(
+                    "Words that must all appear in a record's ID, subject, or tags, ignoring "
+                    "case. Omit to match every record."
+                )
+            ),
+        ] = None,
+        path: Annotated[
+            FolderPath | None, Field(description="Only search under this folder.")
+        ] = None,
+        tags: Annotated[list[str] | None, Field(description="Tags every result must have.")] = None,
+        cursor: Annotated[str | None, Field(description="next_cursor from the last call.")] = None,
+        limit: Annotated[int, Field(ge=1, le=50, description="Results per page.")] = 20,
+    ) -> SearchPage:
+        return memory.search(current_user_id(), query, path, tags or [], cursor, limit)
+
     def memory_history(
         id: RecordId,  # The name Claude sees; it matches the record field.
         cursor: Annotated[
@@ -182,6 +213,24 @@ def register_tools(server: MCPServer, memory: MemoryService) -> None:
         ),
         annotations=_READ_ONLY,
     )(instrumented("memory_get", memory_get))
+    server.tool(
+        description=(
+            "Browse the user's memory. Without a path, lists the top-level folders with their "
+            "descriptions and record counts: call this first to see what is stored and where "
+            "new records belong. With a path, lists that folder's subfolders and records. "
+            "Returns IDs and subjects only; read records with memory_get. Records written "
+            "in the last second may not appear yet."
+        ),
+        annotations=_READ_ONLY,
+    )(instrumented("memory_list", memory_list))
+    server.tool(
+        description=(
+            "Find records by words in their ID, subject, or tags, optionally within a folder "
+            "or with given tags, most recently edited first. Returns IDs, subjects, and tags "
+            "only; read the records you need with memory_get before answering from them."
+        ),
+        annotations=_READ_ONLY,
+    )(instrumented("memory_search", memory_search))
     server.tool(
         description=(
             "List a record's versions, newest first, with when each was written and its "

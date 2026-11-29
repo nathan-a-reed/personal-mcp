@@ -3,7 +3,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, cast
 
-from mcp_server.memory.models import Folder, HistoryEntry, Record, top_level
+from mcp_server.memory.models import Folder, HistoryEntry, IndexEntry, Record, top_level
 from mcp_server.memory.service import (
     RecordChangedError,
     RecordRef,
@@ -27,6 +27,8 @@ _RECORD_PREFIX = "REC#"
 _VERSION_PREFIX = "VER#"
 # Zero-padded, so versions sort in order as strings.
 _VERSION_DIGITS = 10
+# The Data stack's index of live current records by path (`memoryPathIndexName`).
+_PATH_INDEX = "ByPath"
 # BatchGetItem can leave keys unprocessed under load; retrying a few times is enough.
 _BATCH_GET_ATTEMPTS = 3
 
@@ -287,3 +289,57 @@ class DynamoDbMemoryRepository:
                 break
             query["ExclusiveStartKey"] = last_key
         return entries
+
+    def index_entries(self, user_id: str, path: str | None) -> list[IndexEntry]:
+        values: dict[str, AttributeValueTypeDef] = {":pk": {"S": _user_key(user_id)}}
+        condition = "pk = :pk"
+        if path is not None:
+            condition += " AND begins_with(activePath, :prefix)"
+            values[":prefix"] = {"S": f"{path}/"}
+        pages = self._client.get_paginator("query").paginate(
+            TableName=self._table_name,
+            IndexName=_PATH_INDEX,
+            KeyConditionExpression=condition,
+            ExpressionAttributeValues=values,
+            ExpressionAttributeNames={
+                "#path": "activePath",
+                "#subject": "subject",
+                "#tags": "tags",
+                "#editedAt": "lastEditedAt",
+            },
+            ProjectionExpression="#path, #subject, #tags, #editedAt",
+        )
+        return [
+            IndexEntry(
+                id=item["activePath"]["S"],
+                subject=item["subject"]["S"],
+                tags=[tag["S"] for tag in item["tags"]["L"]],
+                last_edited_at=datetime.fromisoformat(item["lastEditedAt"]["S"]),
+            )
+            for page in pages
+            for item in page.get("Items", [])
+        ]
+
+    def folders(self, user_id: str, path: str | None) -> list[Folder]:
+        pages = self._client.get_paginator("query").paginate(
+            TableName=self._table_name,
+            KeyConditionExpression="pk = :pk AND begins_with(sk, :prefix)",
+            ExpressionAttributeValues={
+                ":pk": {"S": _user_key(user_id)},
+                ":prefix": {"S": f"{_FOLDER_PREFIX}{path or ''}"},
+            },
+        )
+        folders: list[Folder] = []
+        for page in pages:
+            for item in page.get("Items", []):
+                folder_path = item["sk"]["S"].removeprefix(_FOLDER_PREFIX)
+                # The prefix also matches siblings such as `profiles` for `profile`.
+                if path is None or folder_path == path or folder_path.startswith(f"{path}/"):
+                    folders.append(
+                        Folder(
+                            path=folder_path,
+                            description=item["description"]["S"],
+                            updated_at=datetime.fromisoformat(item["updatedAt"]["S"]),
+                        )
+                    )
+        return folders
