@@ -13,6 +13,7 @@ import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations
 import {
   Alarm,
   ComparisonOperator,
+  Metric,
   TreatMissingData,
   type IMetric,
 } from 'aws-cdk-lib/aws-cloudwatch';
@@ -217,6 +218,19 @@ export class ApiStack extends Stack {
       'PreSignUpFunctionThrottles',
       props.preSignUpFunction.metricThrottles({ period }),
       'Lambda throttled the Pre sign-up trigger.',
+    );
+    // A tool that crashes still returns 200, so Lambda's Errors metric never counts it.
+    // The function publishes this metric through Powertools (`mcp_server/tools.py`).
+    alarm(
+      'McpToolFailures',
+      new Metric({
+        namespace: 'PersonalMcp',
+        metricName: 'ToolFailures',
+        dimensionsMap: { service: 'personal-mcp' },
+        statistic: 'Sum',
+        period,
+      }),
+      'An MCP tool failed unexpectedly.',
     );
     alarm(
       'MemoryTableThrottles',

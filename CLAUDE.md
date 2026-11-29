@@ -77,9 +77,10 @@ lib/stacks/                `DomainStack` (stateless): certificate, API domain na
 lib/constructs/            `pythonFunctionCode()`: bundles a uv project's `src/` and locked arm64 wheels; `accountHostedZone()`: the foundation zone from SSM
 scripts/smoke-test.ts      Run by the deploy workflows after each deploy
 test/                      Tests
-functions/src/mcp_server/  MCP server Lambda: handler.py (entry), server.py, tools.py, token_verifier.py
+functions/src/mcp_server/  MCP server Lambda: handler.py (entry), server.py (app and client instructions), tools.py, token_verifier.py, observability.py (Powertools logger and metrics)
+functions/src/mcp_server/memory/  Memory bank: models.py (Pydantic), service.py (rules and repository protocol), repository.py (DynamoDB adapter), errors.py
 functions/src/pre_sign_up/ Pre sign-up trigger: handler.py (entry), service.py (allowlist check), allowlist.py (SSM adapter)
-functions/tests/           pytest; fixtures/events/ holds sample API Gateway events
+functions/tests/           pytest; fixtures/events/ holds sample API Gateway events; fakes.py holds in-memory repositories
 docs/adr/                  Architecture decision records
 docs/standards/            Synced from engineering-standards
 ```
@@ -93,6 +94,8 @@ Rules:
 - Stack names come from `stackName()` and tags from `stackTags()` in `lib/config.ts`.
 - The MCP server is stateless and builds its app per invocation (ADR 0004). Keep settings and the token verifier at module scope.
 - Tools get the user ID from `current_user_id()` in `tools.py`, never from an argument.
+- Register every tool through `instrumented()` in `tools.py`, with annotations that say whether it only reads. Memory rules raise `MemoryBankError` subclasses, whose messages reach Claude; anything else reaches Claude as a generic error and counts in `ToolFailures`.
+- Logs and metrics never hold record IDs, folder paths, or stored content. The SDK's server logger stays at WARNING because it logs rejected tool calls' messages.
 - The MCP function's table and key permissions are named actions on named resources (ADR 0010); add an action to `memoryTableActions` in `api-stack.ts` only when the memory service needs it. The function never scans or deletes items.
 - Use erasable TypeScript only (no enums, namespaces, or parameter properties); relative imports end in `.ts`.
 - cdk-nag v3 runs as a policy validation plugin on the app. Acknowledge findings on the specific resource with `Validations.of(resource).acknowledge({ id: 'AwsSolutions::AwsSolutions-<rule>', reason })`.
@@ -112,7 +115,7 @@ Rules:
 ## Testing
 
 - Requirements: as defined in `docs/standards/engineering.md`, including tests that one user cannot read or change another user's data
-- External services: AWS clients and the Confluence API are faked at the adapter boundary; no test calls real AWS or Atlassian
+- External services: AWS clients and the Confluence API are faked at the adapter boundary; no test calls real AWS or Atlassian. Services are tested with fakes from `tests/fakes.py`; the DynamoDB adapter is tested against `moto`, with a table shaped like the Data stack's
 - Known flaky tests: None.
 
 ## Configuration and secrets

@@ -143,6 +143,16 @@ describe('MCP API', () => {
     }
   });
 
+  it('emails an alarm when a tool fails unexpectedly, which Lambda does not count as an error', () => {
+    const [topic] = Object.keys(template.findResources('AWS::SNS::Topic'));
+    template.hasResourceProperties('AWS::CloudWatch::Alarm', {
+      Namespace: 'PersonalMcp',
+      MetricName: 'ToolFailures',
+      Dimensions: [{ Name: 'service', Value: 'personal-mcp' }],
+      AlarmActions: [{ Ref: topic }],
+    });
+  });
+
   it('emails an alarm when DynamoDB throttles the memory table', () => {
     const [topic] = Object.keys(template.findResources('AWS::SNS::Topic'));
     template.hasResourceProperties('AWS::CloudWatch::Alarm', {

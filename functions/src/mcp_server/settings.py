@@ -8,11 +8,12 @@ class ConfigurationError(Exception):
 
 @dataclass(frozen=True)
 class Settings:
-    """Who issues the tokens this server accepts, and what they must grant."""
+    """Who issues the tokens this server accepts, what they must grant, and where memory is kept."""
 
     issuer: str
     client_id: str
     required_scope: str
+    memory_table_name: str
 
     @property
     def jwks_url(self) -> str:
@@ -32,4 +33,5 @@ class Settings:
             issuer=f"https://cognito-idp.{region}.amazonaws.com/{user_pool_id}",
             client_id=require("USER_POOL_CLIENT_ID"),
             required_scope=require("REQUIRED_SCOPE"),
+            memory_table_name=require("MEMORY_TABLE_NAME"),
         )
