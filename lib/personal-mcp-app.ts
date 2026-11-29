@@ -17,6 +17,7 @@ export function addPersonalMcp(app: App, config: PersonalMcpConfig): PersonalMcp
     stages[environment] = new PersonalMcpStage(app, stageName(environment), {
       env: { account, region: config.region },
       environment,
+      config,
     });
   }
   return stages;

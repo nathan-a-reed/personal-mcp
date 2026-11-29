@@ -20,8 +20,24 @@ Prerequisites: Node.js 24 (`.nvmrc`). Node.js runs the TypeScript directly throu
 | `npm run lint` | ESLint |
 | `npm run typecheck` | `tsc` type check (no emit) |
 | `npm test` | Vitest tests |
+| `npm run synth` | `cdk synth` with cdk-nag |
 
 Account IDs come from the environment (`TEST_ACCOUNT_ID`, `PROD_ACCOUNT_ID`), never source. An environment without an account ID is left out of the app.
+
+## Deployment
+
+| Workflow | Runs | Deploys |
+|---|---|---|
+| `CI` | Every pull request | Nothing: format, lint, type check, tests, and `cdk synth` |
+| `Deploy test` | Every push to `main` | `PersonalMcp-Test-*` to the test account |
+| `Deploy prod` | Started manually from `main` | `PersonalMcp-Prod-*` to the prod account |
+
+Workflows authenticate through OIDC roles from `aws-foundation`; no AWS keys are stored in GitHub ([ADR 0002](docs/adr/0002-deploy-from-github-actions.md)).
+
+## Key decisions
+
+- [ADR 0002](docs/adr/0002-deploy-from-github-actions.md): deploy from GitHub Actions, prod by a manual run
+- [ADR 0003](docs/adr/0003-cognito-user-authentication.md): Cognito user pool with required MFA, threat protection, and a public PKCE client for Claude Code
 
 ## Standards
 

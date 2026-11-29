@@ -1,5 +1,25 @@
 export type EnvironmentName = 'test' | 'prod';
 
+/** Who sends the user pool's verification and recovery email. */
+export type UserPoolEmailConfig =
+  | { readonly sender: 'cognito' }
+  | {
+      readonly sender: 'ses';
+      /** Sender address; its domain must be the verified SES identity. */
+      readonly fromAddress: string;
+      /** Foundation SSM parameter holding the SES identity ARN. */
+      readonly identityArnParameter: string;
+    };
+
+/** Settings that differ between environments. */
+export interface EnvironmentConfig {
+  /** Keep stateful resources if their stack is deleted. */
+  readonly retainData: boolean;
+  readonly userPoolEmail: UserPoolEmailConfig;
+  /** Prefix of the Cognito domain that serves the sign-in pages. Unique per region. */
+  readonly authDomainPrefix: string;
+}
+
 export interface PersonalMcpConfig {
   /** Value of the `Project` tag. */
   readonly project: string;
@@ -12,6 +32,12 @@ export interface PersonalMcpConfig {
    * account it was not given.
    */
   readonly accounts: Readonly<Partial<Record<EnvironmentName, string>>>;
+  readonly environments: Readonly<Record<EnvironmentName, EnvironmentConfig>>;
+  /**
+   * Port of Claude Code's local OAuth callback (`claude mcp add --callback-port`).
+   * Cognito matches callback URLs exactly, so the port is fixed.
+   */
+  readonly claudeCodeCallbackPort: number;
 }
 
 export const accountIdVariables: Readonly<Record<EnvironmentName, string>> = {
@@ -58,6 +84,24 @@ export function loadConfig(variables: Variables): PersonalMcpConfig {
     repository: 'nathan-a-reed/personal-mcp',
     region: 'us-east-1',
     accounts,
+    environments: {
+      test: {
+        retainData: false,
+        // The Cognito sender is limited to a few emails a day, which is enough for testing.
+        userPoolEmail: { sender: 'cognito' },
+        authDomainPrefix: 'personal-mcp-test',
+      },
+      prod: {
+        retainData: true,
+        userPoolEmail: {
+          sender: 'ses',
+          fromAddress: 'noreply@nathanreed.dev',
+          identityArnParameter: '/foundation/ses/identity-arn',
+        },
+        authDomainPrefix: 'personal-mcp-prod',
+      },
+    },
+    claudeCodeCallbackPort: 33418,
   };
 }
 
