@@ -2,10 +2,12 @@ import { fileURLToPath } from 'node:url';
 import { CfnOutput, Duration, Stack, Validations, type StackProps } from 'aws-cdk-lib';
 import { AccessLogFormat } from 'aws-cdk-lib/aws-apigateway';
 import {
+  ApiMapping,
   HttpApi,
   HttpMethod,
   HttpStage,
   LogGroupLogDestination,
+  type IDomainName,
 } from 'aws-cdk-lib/aws-apigatewayv2';
 import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
 import {
@@ -25,6 +27,8 @@ import { pythonFunctionCode } from '../constructs/python-function-code.ts';
 const functionsDir = fileURLToPath(new URL('../../functions', import.meta.url));
 
 export interface ApiStackProps extends StackProps {
+  /** The only address the API is served on. */
+  readonly domainName: IDomainName;
   readonly userPoolId: string;
   readonly clientId: string;
   /** Scope a token must grant, for example `personal-mcp/mcp`. */
@@ -68,6 +72,9 @@ export class ApiStack extends Stack {
     this.api = new HttpApi(this, 'McpApi', {
       description: 'personal-mcp MCP server',
       createDefaultStage: false,
+      // The custom domain is the only resource URL, so clients and the protected
+      // resource metadata always agree on it.
+      disableExecuteApiEndpoint: true,
     });
     const integration = new HttpLambdaIntegration('McpIntegration', this.mcpFunction);
     // Only MCP and its metadata reach the function; any other path is answered by API Gateway.
@@ -88,7 +95,7 @@ export class ApiStack extends Stack {
     }
 
     const accessLogs = new LogGroup(this, 'McpApiAccessLogs', { retention: props.logRetention });
-    new HttpStage(this, 'DefaultStage', {
+    const stage = new HttpStage(this, 'DefaultStage', {
       httpApi: this.api,
       stageName: '$default',
       autoDeploy: true,
@@ -108,6 +115,12 @@ export class ApiStack extends Stack {
           }),
         ),
       },
+    });
+
+    new ApiMapping(this, 'McpApiMapping', {
+      api: this.api,
+      domainName: props.domainName,
+      stage,
     });
 
     this.alarmTopic = new Topic(this, 'AlarmTopic', { enforceSSL: true });
@@ -147,7 +160,7 @@ export class ApiStack extends Stack {
 
     new CfnOutput(this, 'McpUrl', {
       description: 'URL to add as a Claude connector',
-      value: `${this.api.apiEndpoint}/mcp`,
+      value: `https://${props.domainName.name}/mcp`,
     });
   }
 }

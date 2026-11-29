@@ -22,4 +22,10 @@ describe('addPersonalMcp', () => {
     expect(stages.prod).toBeUndefined();
     expect(stages.test?.stageName).toBe('Test');
   });
+
+  it('deploys the domain stack before the sign-in domain that needs it to resolve', () => {
+    const stage = addPersonalMcp(createTestApp(), loadConfig(exampleVariables)).test;
+
+    expect(stage?.auth.dependencies).toContain(stage?.domain);
+  });
 });
