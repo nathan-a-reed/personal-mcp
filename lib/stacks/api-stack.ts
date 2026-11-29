@@ -17,6 +17,8 @@ import {
   type IMetric,
 } from 'aws-cdk-lib/aws-cloudwatch';
 import { SnsAction } from 'aws-cdk-lib/aws-cloudwatch-actions';
+import { Operation, type ITableV2 } from 'aws-cdk-lib/aws-dynamodb';
+import { Grant } from 'aws-cdk-lib/aws-iam';
 import {
   Architecture,
   Function as LambdaFunction,
@@ -29,6 +31,7 @@ import { EmailSubscription } from 'aws-cdk-lib/aws-sns-subscriptions';
 import type { Construct } from 'constructs';
 import { mcpPath, mcpUrl } from '../config.ts';
 import { pythonFunctionCode } from '../constructs/python-function-code.ts';
+import { memoryPathIndexName } from './data-stack.ts';
 
 const functionsDir = fileURLToPath(new URL('../../functions', import.meta.url));
 
@@ -44,7 +47,36 @@ export interface ApiStackProps extends StackProps {
   readonly alarmEmail: string;
   /** The user pool's Pre sign-up trigger, alarmed here with the API's functions. */
   readonly preSignUpFunction: IFunction;
+  /** The memory bank's table, encrypted with a customer-managed key. */
+  readonly memoryTable: ITableV2;
 }
+
+/**
+ * Everything the memory service does with the table. Transactions are authorized
+ * by their item actions; there is no Scan, and records are never removed (ADR 0010).
+ */
+const memoryTableActions = [
+  'dynamodb:GetItem',
+  'dynamodb:BatchGetItem',
+  'dynamodb:Query',
+  'dynamodb:PutItem',
+  'dynamodb:UpdateItem',
+  'dynamodb:ConditionCheckItem',
+];
+
+/**
+ * The key actions CDK grants for reading and writing a table, spelled out instead of
+ * `kms:ReEncrypt*` and `kms:GenerateDataKey*`, without the asymmetric key pair actions.
+ */
+const memoryKeyActions = [
+  'kms:Decrypt',
+  'kms:DescribeKey',
+  'kms:Encrypt',
+  'kms:ReEncryptFrom',
+  'kms:ReEncryptTo',
+  'kms:GenerateDataKey',
+  'kms:GenerateDataKeyWithoutPlaintext',
+];
 
 /** The MCP server: an HTTP API in front of the MCP function. Stateless. */
 export class ApiStack extends Stack {
@@ -67,14 +99,29 @@ export class ApiStack extends Stack {
         USER_POOL_ID: props.userPoolId,
         USER_POOL_CLIENT_ID: props.clientId,
         REQUIRED_SCOPE: props.requiredScope,
+        MEMORY_TABLE_NAME: props.memoryTable.tableName,
         POWERTOOLS_SERVICE_NAME: 'personal-mcp',
       },
       logGroup: new LogGroup(this, 'McpFunctionLogs', { retention: props.logRetention }),
     });
+    const memoryKey = props.memoryTable.encryptionKey;
+    if (!memoryKey) {
+      throw new Error('The memory table must be encrypted with a customer-managed key.');
+    }
+    // Named resources instead of the `index/*` that `table.grant()` adds.
+    Grant.addToPrincipal({
+      grantee: this.mcpFunction,
+      actions: memoryTableActions,
+      resourceArns: [
+        props.memoryTable.tableArn,
+        `${props.memoryTable.tableArn}/index/${memoryPathIndexName}`,
+      ],
+    });
+    memoryKey.grant(this.mcpFunction, ...memoryKeyActions);
     Validations.of(this.mcpFunction).acknowledge({
       id: 'AwsSolutions::AwsSolutions-IAM4[Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]',
       reason:
-        'AWSLambdaBasicExecutionRole only lets the function write its own logs; the function calls no AWS APIs.',
+        'AWSLambdaBasicExecutionRole only lets the function write its own logs; table and key access is granted on those resources alone.',
     });
 
     this.api = new HttpApi(this, 'McpApi', {
@@ -170,6 +217,21 @@ export class ApiStack extends Stack {
       'PreSignUpFunctionThrottles',
       props.preSignUpFunction.metricThrottles({ period }),
       'Lambda throttled the Pre sign-up trigger.',
+    );
+    alarm(
+      'MemoryTableThrottles',
+      props.memoryTable.metricThrottledRequestsForOperations({
+        operations: [
+          Operation.GET_ITEM,
+          Operation.BATCH_GET_ITEM,
+          Operation.QUERY,
+          Operation.PUT_ITEM,
+          Operation.UPDATE_ITEM,
+          Operation.TRANSACT_WRITE_ITEMS,
+        ],
+        period,
+      }),
+      'DynamoDB throttled requests to the memory table.',
     );
     alarm(
       'McpApiServerErrors',

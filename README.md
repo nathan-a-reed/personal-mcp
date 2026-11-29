@@ -36,6 +36,8 @@ Account IDs come from the environment (`TEST_ACCOUNT_ID`, `PROD_ACCOUNT_ID`), ne
 
 Workflows authenticate through OIDC roles from `aws-foundation`; no AWS keys are stored in GitHub ([ADR 0002](docs/adr/0002-deploy-from-github-actions.md)).
 
+Each stage deploys four stacks in order: `Domain` (certificate and API domain), `Auth` (user pool), `Data` (the memory bank's KMS key and DynamoDB table), and `Api` (MCP function, HTTP API, and alarms). `Auth` and `Data` are stateful: they are retained in prod and destroyed with the stage in test.
+
 ## Connect Claude
 
 1. Find `McpUrl` in the `PersonalMcp-<Stage>-Api` stack outputs (`https://personal-mcp.nathanreed.dev/mcp` in prod, `https://personal-mcp.test.nathanreed.dev/mcp` in test) and `ClaudeClientId` in the `PersonalMcp-<Stage>-Auth` outputs.
@@ -54,6 +56,7 @@ Only addresses on the sign-up allowlist can create an account ([ADR 0008](docs/a
 - [ADR 0007](docs/adr/0007-custom-domains.md): serve the API and sign-in pages on custom domains in the foundation's hosted zone
 - [ADR 0008](docs/adr/0008-sign-up-allowlist.md): limit self sign-up to an allowlist with a Pre sign-up trigger
 - [ADR 0009](docs/adr/0009-mcp-url-as-resource-server.md): name the MCP scope after the MCP URL, because Claude sends it as the OAuth resource
+- [ADR 0010](docs/adr/0010-memory-data-model.md): store memory records in one DynamoDB table partitioned by user, with path-style IDs, full version history, and a customer-managed key
 
 ## Standards
 

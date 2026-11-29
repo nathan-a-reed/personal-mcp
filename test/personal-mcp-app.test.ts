@@ -28,4 +28,13 @@ describe('addPersonalMcp', () => {
 
     expect(stage?.auth.dependencies).toContain(stage?.domain);
   });
+
+  it('deploys the memory data stack before the API that uses it', () => {
+    const app = createTestApp();
+    const stage = addPersonalMcp(app, loadConfig(exampleVariables)).test;
+    // References between stacks become dependencies only when the app is synthesized.
+    app.synth();
+
+    expect(stage?.api.dependencies).toContain(stage?.data);
+  });
 });

@@ -3,6 +3,7 @@ import type { Construct } from 'constructs';
 import { stackName, stackTags, type EnvironmentName, type PersonalMcpConfig } from '../config.ts';
 import { ApiStack } from '../stacks/api-stack.ts';
 import { AuthStack } from '../stacks/auth-stack.ts';
+import { DataStack } from '../stacks/data-stack.ts';
 import { DomainStack } from '../stacks/domain-stack.ts';
 
 export interface PersonalMcpStageProps extends StageProps {
@@ -14,6 +15,7 @@ export interface PersonalMcpStageProps extends StageProps {
 export class PersonalMcpStage extends Stage {
   public readonly domain: DomainStack;
   public readonly auth: AuthStack;
+  public readonly data: DataStack;
   public readonly api: ApiStack;
 
   constructor(scope: Construct, id: string, props: PersonalMcpStageProps) {
@@ -43,6 +45,13 @@ export class PersonalMcpStage extends Stage {
       'the sign-in domain needs its parent domain to resolve',
     );
 
+    this.data = new DataStack(this, 'Data', {
+      stackName: stackName(environment, 'Data'),
+      tags: stackTags(config, environment),
+      terminationProtection: environmentConfig.retainData,
+      retainData: environmentConfig.retainData,
+    });
+
     this.api = new ApiStack(this, 'Api', {
       stackName: stackName(environment, 'Api'),
       tags: stackTags(config, environment),
@@ -54,6 +63,7 @@ export class PersonalMcpStage extends Stage {
       throttle: config.apiThrottle,
       alarmEmail: config.alarmEmail,
       preSignUpFunction: this.auth.preSignUpFunction,
+      memoryTable: this.data.memoryTable,
     });
   }
 }
