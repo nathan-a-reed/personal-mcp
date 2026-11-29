@@ -65,6 +65,7 @@ Functions, from `functions/` (uv installs the Python version in `.python-version
 | `uv run mypy` | Strict type check |
 | `uv run pytest` | Tests |
 | `uv run pytest tests/test_handler.py -k whoami` | A single test |
+| `PYTHONPATH=src uv run python scripts/purge_record.py --help` | Owner-run purge of one record (README); never run in CI |
 
 ## Architecture
 
@@ -79,6 +80,7 @@ scripts/smoke-test.ts      Run by the deploy workflows after each deploy
 test/                      Tests
 functions/src/mcp_server/  MCP server Lambda: handler.py (entry), server.py (app and client instructions), tools.py, token_verifier.py, observability.py (Powertools logger and metrics)
 functions/src/mcp_server/memory/  Memory bank: models.py (Pydantic), service.py (rules, repository and body store protocols), repository.py (DynamoDB adapter), body_store.py (S3 adapter for bodies over 32 KB), errors.py
+functions/scripts/         Owner-run scripts, outside the Lambda bundle: purge_record.py
 functions/src/pre_sign_up/ Pre sign-up trigger: handler.py (entry), service.py (allowlist check), allowlist.py (SSM adapter)
 functions/tests/           pytest; fixtures/events/ holds sample API Gateway events; fakes.py holds in-memory repositories
 docs/adr/                  Architecture decision records
