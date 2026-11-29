@@ -52,6 +52,7 @@ Only addresses on the sign-up allowlist can create an account ([ADR 0008](docs/a
 - [ADR 0005](docs/adr/0005-validate-cognito-tokens-in-the-function.md): validate Cognito access tokens in the function, so clients get the sign-in challenge MCP requires
 - [ADR 0006](docs/adr/0006-claude-connector-client.md): register Claude's hosted apps as a public client with a scope that marks MCP tokens
 - [ADR 0007](docs/adr/0007-custom-domains.md): serve the API and sign-in pages on custom domains in the foundation's hosted zone
+- [ADR 0008](docs/adr/0008-sign-up-allowlist.md): limit self sign-up to an allowlist with a Pre sign-up trigger
 
 ## Standards
 

@@ -72,7 +72,7 @@ bin/app.ts                 Entry point
 lib/config.ts              Typed configuration; account IDs from TEST_ACCOUNT_ID and PROD_ACCOUNT_ID
 lib/personal-mcp-app.ts    Adds a stage for each environment that has an account ID
 lib/stages/                Stage for each environment
-lib/stacks/                `DomainStack` (stateless): certificate, API domain name and record; `AuthStack` (stateful): user pool, sign-in domain, MCP scope, Claude client; `ApiStack` (stateless): MCP function, HTTP API, alarms
+lib/stacks/                `DomainStack` (stateless): certificate, API domain name and record; `AuthStack` (stateful): user pool, sign-in domain, Pre sign-up trigger and allowlist parameter, MCP scope, Claude client; `ApiStack` (stateless): MCP function, HTTP API, alarms
 lib/constructs/            `pythonFunctionCode()`: bundles a uv project's `src/` and locked arm64 wheels; `accountHostedZone()`: the foundation zone from SSM
 scripts/smoke-test.ts      Run by the deploy workflows after each deploy
 test/                      Tests

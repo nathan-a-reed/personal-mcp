@@ -22,9 +22,9 @@ import {
   UserPoolEmail,
   type CfnUserPool,
 } from 'aws-cdk-lib/aws-cognito';
+import type { ICertificate } from 'aws-cdk-lib/aws-certificatemanager';
 import { Architecture, Function as LambdaFunction, Runtime } from 'aws-cdk-lib/aws-lambda';
 import { LogGroup } from 'aws-cdk-lib/aws-logs';
-import type { ICertificate } from 'aws-cdk-lib/aws-certificatemanager';
 import { ARecord, RecordTarget } from 'aws-cdk-lib/aws-route53';
 import { UserPoolDomainTarget } from 'aws-cdk-lib/aws-route53-targets';
 import { StringParameter } from 'aws-cdk-lib/aws-ssm';
@@ -36,10 +36,10 @@ import {
   type McpScopeConfig,
   type UserPoolEmailConfig,
 } from '../config.ts';
+import { accountHostedZone } from '../constructs/account-hosted-zone.ts';
 import { pythonFunctionCode } from '../constructs/python-function-code.ts';
 
 const functionsDir = fileURLToPath(new URL('../../functions', import.meta.url));
-import { accountHostedZone } from '../constructs/account-hosted-zone.ts';
 
 export interface AuthStackProps extends StackProps {
   readonly environmentConfig: EnvironmentConfig;
@@ -62,7 +62,7 @@ export class AuthStack extends Stack {
 
   constructor(scope: Construct, id: string, props: AuthStackProps) {
     super(scope, id, props);
-    const { retainData, userPoolEmail, authDomainPrefix, logRetention } = props.environmentConfig;
+    const { retainData, userPoolEmail, logRetention } = props.environmentConfig;
 
     // In SSM rather than the function's environment, so an address can be removed at once with
     // put-parameter; the next deploy sets it back to SIGNUP_ALLOWLIST (ADR 0008).
@@ -90,7 +90,6 @@ export class AuthStack extends Stack {
       reason:
         'AWSLambdaBasicExecutionRole only lets the function write its own logs; reading the allowlist is granted on that parameter alone.',
     });
-    const { retainData, userPoolEmail } = props.environmentConfig;
 
     this.userPool = new UserPool(this, 'UserPool', {
       // Anyone may start a sign-up; the Pre sign-up trigger rejects addresses not on the allowlist.
