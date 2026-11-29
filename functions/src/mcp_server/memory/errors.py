@@ -63,3 +63,23 @@ class FolderNotFoundError(MemoryBankError):
             f"The folder '{path}' has no records or description. Top-level folders: {names}. "
             "Call memory_list without a path to see them."
         )
+
+
+class RecordDeletedError(MemoryBankError):
+    """A write named a record that is deleted."""
+
+    def __init__(self, record_id: str, restore_version: int) -> None:
+        super().__init__(
+            f"The record '{record_id}' is deleted. Bring it back with memory_restore "
+            f"(version={restore_version}), then update it."
+        )
+
+
+class DeletionVersionError(MemoryBankError):
+    """A restore named the version that deleted the record, which has no content of its own."""
+
+    def __init__(self, record_id: str, version: int) -> None:
+        super().__init__(
+            f"Version {version} of '{record_id}' is the delete itself. Restore an earlier "
+            "version; memory_history lists them."
+        )

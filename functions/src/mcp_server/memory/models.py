@@ -110,9 +110,23 @@ class Record(RecordContent):
     sha256: str
 
 
+class DeletedEntry(BaseModel):
+    entry: str = Field(description="The requested entry.")
+    restore_version: int = Field(
+        description="The last version before the delete; pass it to memory_restore."
+    )
+
+
 class GetResult(BaseModel):
     records: list[Record] = Field(description="The records found, in the order requested.")
     missing: list[str] = Field(description="Requested entries that do not exist.")
+    deleted: list[DeletedEntry] = Field(description="Requested entries that are deleted.")
+
+
+class DeleteResult(BaseModel):
+    id: str
+    version: int = Field(description="The version that marks the record deleted.")
+    restore_version: int = Field(description="Pass to memory_restore to bring the record back.")
 
 
 class HistoryEntry(BaseModel):
@@ -121,6 +135,7 @@ class HistoryEntry(BaseModel):
     source: Source
     subject: Subject
     sha256: str
+    deleted: bool = Field(default=False, description="Whether this version deleted the record.")
 
 
 class HistoryPage(BaseModel):

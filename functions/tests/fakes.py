@@ -69,22 +69,23 @@ class InMemoryMemoryRepository:
     ) -> list[HistoryEntry]:
         versions = sorted(
             (
-                stored.record
+                stored
                 for (stored_id, version), stored in self.versions.get(user_id, {}).items()
                 if stored_id == record_id and (before_version is None or version < before_version)
             ),
-            key=lambda record: record.version,
+            key=lambda stored: stored.record.version,
             reverse=True,
         )
         return [
             HistoryEntry(
-                version=record.version,
-                edited_at=record.last_edited_at,
-                source=record.source,
-                subject=record.subject,
-                sha256=record.sha256,
+                version=stored.record.version,
+                edited_at=stored.record.last_edited_at,
+                source=stored.record.source,
+                subject=stored.record.subject,
+                sha256=stored.record.sha256,
+                deleted=stored.deleted,
             )
-            for record in versions[:limit]
+            for stored in versions[:limit]
         ]
 
     def index_entries(self, user_id: str, path: str | None) -> list[IndexEntry]:
@@ -96,7 +97,7 @@ class InMemoryMemoryRepository:
                 last_edited_at=stored.record.last_edited_at,
             )
             for stored in self.current.get(user_id, {}).values()
-            if path is None or stored.record.id.startswith(f"{path}/")
+            if not stored.deleted and (path is None or stored.record.id.startswith(f"{path}/"))
         ]
 
     def folders(self, user_id: str, path: str | None) -> list[Folder]:

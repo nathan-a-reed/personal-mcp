@@ -13,6 +13,7 @@ from pydantic import Field
 from mcp_server.memory.errors import BodyIntegrityError, MemoryBankError
 from mcp_server.memory.models import (
     Body,
+    DeleteResult,
     Fields,
     Folder,
     FolderDescription,
@@ -87,10 +88,19 @@ _READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 _ADDS_VERSION = ToolAnnotations(
     read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
 )
+# Hides the record from reads; it can be restored, but clients should still ask first.
+_DELETES = ToolAnnotations(
+    read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=False
+)
 # Replaces the previous description, so it is not additive.
 _REPLACES = ToolAnnotations(
     read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False
 )
+
+
+CurrentVersion = Annotated[
+    int, Field(ge=1, description="The record's current version, from memory_get or history.")
+]
 
 
 def register_tools(server: MCPServer, memory: MemoryService) -> None:
@@ -170,6 +180,19 @@ def register_tools(server: MCPServer, memory: MemoryService) -> None:
     ) -> SearchPage:
         return memory.search(current_user_id(), query, path, tags or [], cursor, limit)
 
+    def memory_delete(
+        id: RecordId,  # The name Claude sees; it matches the record field.
+        expected_version: CurrentVersion,
+    ) -> DeleteResult:
+        return memory.delete_record(current_user_id(), id, expected_version)
+
+    def memory_restore(
+        id: RecordId,  # The name Claude sees; it matches the record field.
+        version: Annotated[int, Field(ge=1, description="The past version to bring back.")],
+        expected_version: CurrentVersion,
+    ) -> Record:
+        return memory.restore_record(current_user_id(), id, version, expected_version)
+
     def memory_history(
         id: RecordId,  # The name Claude sees; it matches the record field.
         cursor: Annotated[
@@ -231,6 +254,22 @@ def register_tools(server: MCPServer, memory: MemoryService) -> None:
         ),
         annotations=_READ_ONLY,
     )(instrumented("memory_search", memory_search))
+    server.tool(
+        description=(
+            "Delete a record, only when the user asks. The delete is a new version: the record "
+            "leaves listing, search, and memory_get, but every earlier version is kept and "
+            "memory_restore brings it back. Pass the current version as expected_version."
+        ),
+        annotations=_DELETES,
+    )(instrumented("memory_delete", memory_delete))
+    server.tool(
+        description=(
+            "Bring back a past version of a record as its newest version: undoes a delete, or "
+            "rolls back a change. Pass the version to bring back and the current version as "
+            "expected_version; memory_history lists both. Returns the restored record."
+        ),
+        annotations=_ADDS_VERSION,
+    )(instrumented("memory_restore", memory_restore))
     server.tool(
         description=(
             "List a record's versions, newest first, with when each was written and its "
