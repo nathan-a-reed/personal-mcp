@@ -9,14 +9,17 @@ from typing import Protocol
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from mcp_server.memory.errors import (
+    BodyIntegrityError,
     InvalidInputError,
     RecordNotFoundError,
     TopLevelFolderNotFoundError,
     VersionConflictError,
 )
 from mcp_server.memory.models import (
+    INLINE_BODY_BYTES,
     MAX_BODY_BYTES,
     MAX_FIELDS_BYTES,
+    MAX_GET_BODY_BYTES,
     MAX_GET_ENTRIES,
     PATH_RULES,
     RECORD_ID_RULES,
@@ -54,6 +57,28 @@ class RecordRef:
     version: int | None = None
 
 
+@dataclass(frozen=True)
+class StoredRecord:
+    """A record as the table holds it.
+
+    When `body_in_store` is true, the body is in the body store under the record's
+    `sha256`, and `record.body` is empty.
+    """
+
+    record: Record
+    body_in_store: bool = False
+
+
+class BodyStore(Protocol):
+    """Holds bodies too large for the table, by owner and hash."""
+
+    def put(self, user_id: str, sha256: str, body: bytes) -> None: ...
+
+    def get(self, user_id: str, sha256: str) -> bytes | None:
+        """The body's bytes, or None if there is no object for this hash."""
+        ...
+
+
 class MemoryRepository(Protocol):
     """Where one user's memory is stored. Every method is scoped to `user_id`."""
 
@@ -67,11 +92,11 @@ class MemoryRepository(Protocol):
         """
         ...
 
-    def current_record(self, user_id: str, record_id: str) -> Record | None:
+    def current_record(self, user_id: str, record_id: str) -> StoredRecord | None:
         """The record's current version, read with strong consistency."""
         ...
 
-    def save_record(self, user_id: str, record: Record, expected_version: int | None) -> None:
+    def save_record(self, user_id: str, stored: StoredRecord, expected_version: int | None) -> None:
         """Store a new version as the current record, keeping every earlier version.
 
         `expected_version` is None for a new record. Raises `RecordChangedError` if the
@@ -80,7 +105,7 @@ class MemoryRepository(Protocol):
         """
         ...
 
-    def records(self, user_id: str, refs: Sequence[RecordRef]) -> dict[RecordRef, Record]:
+    def records(self, user_id: str, refs: Sequence[RecordRef]) -> dict[RecordRef, StoredRecord]:
         """The records that exist among `refs`, which are distinct."""
         ...
 
@@ -122,10 +147,13 @@ def _validate(adapter: TypeAdapter[str], value: str, rules: str) -> str:
 
 
 class MemoryService:
-    """The memory bank's rules, independent of MCP and DynamoDB."""
+    """The memory bank's rules, independent of MCP and AWS."""
 
-    def __init__(self, repository: MemoryRepository, clock: Clock = _utc_now) -> None:
+    def __init__(
+        self, repository: MemoryRepository, bodies: BodyStore, clock: Clock = _utc_now
+    ) -> None:
         self._repository = repository
+        self._bodies = bodies
         self._clock = clock
 
     def describe_folder(self, user_id: str, path: str, description: str) -> Folder:
@@ -159,7 +187,8 @@ class MemoryService:
     ) -> Record:
         """Create a record, or update it if `expected_version` is its current version."""
         content = self._record_content(record_id, subject, body, source, tags, fields or {})
-        current = self._repository.current_record(user_id, content.id)
+        stored_current = self._repository.current_record(user_id, content.id)
+        current = stored_current.record if stored_current else None
         self._check_version(content.id, current, expected_version)
         now = self._clock()
         record = Record(
@@ -169,14 +198,22 @@ class MemoryService:
             last_edited_at=now,
             sha256=body_sha256(content.body),
         )
+        body_bytes = content.body.encode()
+        if len(body_bytes) > INLINE_BODY_BYTES:
+            # Written first, so the record never points at a missing body. If the record
+            # write then fails, the object is unused but harmless (ADR 0010).
+            self._bodies.put(user_id, record.sha256, body_bytes)
+            stored = StoredRecord(record.model_copy(update={"body": ""}), body_in_store=True)
+        else:
+            stored = StoredRecord(record)
         try:
-            self._repository.save_record(user_id, record, expected_version)
+            self._repository.save_record(user_id, stored, expected_version)
         except RecordChangedError as exc:
             # Another write landed between the read and this one.
             latest = self._repository.current_record(user_id, content.id)
             if latest is None:
                 raise RecordNotFoundError(content.id) from exc
-            raise VersionConflictError(content.id, latest.version) from exc
+            raise VersionConflictError(content.id, latest.record.version) from exc
         except TopLevelFolderMissingError as exc:
             folder_name = top_level(content.id)
             existing = self._repository.top_level_folders(user_id)
@@ -191,11 +228,18 @@ class MemoryService:
         found = self._repository.records(user_id, list(dict.fromkeys(refs)))
         records: list[Record] = []
         missing: list[str] = []
+        total_bytes = 0
         for entry, ref in zip(entries, refs, strict=True):
-            if ref in found:
-                records.append(found[ref])
-            else:
+            if ref not in found:
                 missing.append(entry)
+                continue
+            record = self._full_record(user_id, entry, found[ref])
+            total_bytes += len(record.body.encode())
+            if total_bytes > MAX_GET_BODY_BYTES:
+                raise InvalidInputError(
+                    "These records total more than 256 KB of body text; ask for fewer at a time."
+                )
+            records.append(record)
         return GetResult(records=records, missing=missing)
 
     def history(
@@ -220,6 +264,17 @@ class MemoryService:
             entries=page, next_cursor=str(page[-1].version) if has_more and page else None
         )
 
+    def _full_record(self, user_id: str, entry: str, stored: StoredRecord) -> Record:
+        """The record with its body, after checking the body against the stored hash."""
+        record = stored.record
+        if stored.body_in_store:
+            body = self._bodies.get(user_id, record.sha256)
+        else:
+            body = record.body.encode()
+        if body is None or hashlib.sha256(body).hexdigest() != record.sha256:
+            raise BodyIntegrityError(entry)
+        return record.model_copy(update={"body": body.decode()}) if stored.body_in_store else record
+
     @staticmethod
     def _record_content(
         record_id: str,
@@ -231,7 +286,7 @@ class MemoryService:
     ) -> RecordContent:
         record_id = _validate(_record_id, record_id, RECORD_ID_RULES)
         if _utf8_size(body) > MAX_BODY_BYTES:
-            raise InvalidInputError("Bodies are at most 32 KB.")
+            raise InvalidInputError("Bodies are at most 256 KB.")
         if _utf8_size(json.dumps(fields, ensure_ascii=False)) > MAX_FIELDS_BYTES:
             raise InvalidInputError("fields are at most 8 KB as JSON.")
         try:

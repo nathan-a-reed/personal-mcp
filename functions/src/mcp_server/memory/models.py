@@ -38,7 +38,13 @@ class Folder(BaseModel):
     updated_at: datetime
 
 
-MAX_BODY_BYTES = 32 * 1024
+# Bodies up to this size are kept in the table; larger ones go to S3 (ADR 0010).
+INLINE_BODY_BYTES = 32 * 1024
+# About 64,000 tokens: larger than Claude can usefully write in one call or read back.
+MAX_BODY_BYTES = 256 * 1024
+# Each body appears twice in a response, escaped up to three times, so 256 KB of control
+# characters becomes about 4.2 MB, inside Lambda's 6 MB response limit.
+MAX_GET_BODY_BYTES = 256 * 1024
 MAX_FIELDS_BYTES = 8 * 1024
 MAX_GET_ENTRIES = 20
 
@@ -65,7 +71,7 @@ Tags = Annotated[
 ]
 Body = Annotated[
     str,
-    Field(description="The content to store, exactly as it should be returned. At most 32 KB."),
+    Field(description="The content to store, exactly as it should be returned. At most 256 KB."),
 ]
 Fields = Annotated[
     dict[str, JsonValue],

@@ -50,6 +50,7 @@ export class PersonalMcpStage extends Stage {
       tags: stackTags(config, environment),
       terminationProtection: environmentConfig.retainData,
       retainData: environmentConfig.retainData,
+      logRetention: environmentConfig.logRetention,
     });
 
     this.api = new ApiStack(this, 'Api', {
@@ -64,6 +65,8 @@ export class PersonalMcpStage extends Stage {
       alarmEmail: config.alarmEmail,
       preSignUpFunction: this.auth.preSignUpFunction,
       memoryTable: this.data.memoryTable,
+      bodiesBucket: this.data.bodiesBucket,
+      bodiesAccessPolicy: this.data.bodiesAccessPolicy,
     });
   }
 }

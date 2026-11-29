@@ -11,6 +11,7 @@ from mcp_server.memory.repository import DynamoDbMemoryRepository
 from mcp_server.memory.service import (
     RecordChangedError,
     RecordRef,
+    StoredRecord,
     TopLevelFolderMissingError,
     body_sha256,
 )
@@ -141,7 +142,9 @@ def test_one_user_cannot_see_or_nest_under_another_users_folders(
     assert stored_folder(client, "user-b", "profile/contact") == {}
 
 
-def record(version: int = 1, body: str = "Email: owner@example.com", **changes: Any) -> Record:
+def record(
+    version: int = 1, body: str = "Email: owner@example.com", **changes: Any
+) -> StoredRecord:
     values: dict[str, Any] = {
         "id": "profile/contact",
         "subject": "Contact details",
@@ -155,7 +158,7 @@ def record(version: int = 1, body: str = "Email: owner@example.com", **changes: 
         "sha256": body_sha256(body),
     }
     values.update(changes)
-    return Record(**values)
+    return StoredRecord(Record(**values))
 
 
 @pytest.fixture
@@ -214,7 +217,7 @@ def test_updates_only_from_the_current_version(
 
     current = with_profile.current_record("user-a", "profile/contact")
     assert current is not None
-    assert (current.version, current.body) == (2, "Second")
+    assert (current.record.version, current.record.body) == (2, "Second")
 
 
 def test_refuses_a_record_without_its_top_level_folder(
@@ -241,7 +244,7 @@ def test_gets_current_and_past_versions_in_one_call(
 
     found = with_profile.records("user-a", refs)
 
-    assert {ref: found[ref].body for ref in found} == {
+    assert {ref: found[ref].record.body for ref in found} == {
         refs[0]: "Second",
         refs[1]: "Email: owner@example.com",
     }
@@ -285,4 +288,18 @@ def test_one_user_cannot_read_or_overwrite_another_users_records(
         with_profile.save_record("user-b", record(2, "B"), expected_version=1)
     current = with_profile.current_record("user-a", "profile/contact")
     assert current is not None
-    assert current.body == "Email: owner@example.com"
+    assert current.record.body == "Email: owner@example.com"
+
+
+def test_stores_a_flag_instead_of_a_body_kept_in_the_body_store(
+    with_profile: DynamoDbMemoryRepository, client: DynamoDBClient
+) -> None:
+    large = record(body="x" * 40_000)
+    offloaded = StoredRecord(large.record.model_copy(update={"body": ""}), body_in_store=True)
+
+    with_profile.save_record("user-a", offloaded, expected_version=None)
+
+    item = stored_item(client, "REC#profile/contact")
+    assert "body" not in item
+    assert item["bodyInStore"] == {"BOOL": True}
+    assert with_profile.current_record("user-a", "profile/contact") == offloaded

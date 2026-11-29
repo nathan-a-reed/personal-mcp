@@ -55,6 +55,18 @@ describe('MCP API', () => {
     });
   });
 
+  it('tells the function where large record bodies are kept and lets it reach them', () => {
+    template.hasResourceProperties('AWS::Lambda::Function', {
+      Handler: 'mcp_server.handler.lambda_handler',
+      Environment: { Variables: Match.objectLike({ MEMORY_BUCKET_NAME: Match.anyValue() }) },
+    });
+    template.hasResourceProperties('AWS::IAM::Role', {
+      ManagedPolicyArns: Match.arrayWith([
+        { 'Fn::GetStackOutput': Match.objectLike({ StackName: 'PersonalMcp-Test-Data' }) },
+      ]),
+    });
+  });
+
   it('lets the function read and write memory records but never scan or delete them', () => {
     const statements = mcpFunctionStatements(template);
     const tableStatement = statements.find((statement) =>
@@ -149,6 +161,15 @@ describe('MCP API', () => {
       Namespace: 'PersonalMcp',
       MetricName: 'ToolFailures',
       Dimensions: [{ Name: 'service', Value: 'personal-mcp' }],
+      AlarmActions: [{ Ref: topic }],
+    });
+  });
+
+  it('emails an alarm when a stored body fails its integrity check', () => {
+    const [topic] = Object.keys(template.findResources('AWS::SNS::Topic'));
+    template.hasResourceProperties('AWS::CloudWatch::Alarm', {
+      Namespace: 'PersonalMcp',
+      MetricName: 'BodyIntegrityFailures',
       AlarmActions: [{ Ref: topic }],
     });
   });

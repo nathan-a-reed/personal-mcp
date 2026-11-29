@@ -1,7 +1,25 @@
 from collections.abc import Sequence
 
-from mcp_server.memory.models import Folder, HistoryEntry, Record, top_level
-from mcp_server.memory.service import RecordChangedError, RecordRef, TopLevelFolderMissingError
+from mcp_server.memory.models import Folder, HistoryEntry, top_level
+from mcp_server.memory.service import (
+    RecordChangedError,
+    RecordRef,
+    StoredRecord,
+    TopLevelFolderMissingError,
+)
+
+
+class InMemoryBodyStore:
+    """Keeps large bodies in a dictionary keyed by owner and hash, like the S3 adapter."""
+
+    def __init__(self) -> None:
+        self.objects: dict[tuple[str, str], bytes] = {}
+
+    def put(self, user_id: str, sha256: str, body: bytes) -> None:
+        self.objects[(user_id, sha256)] = body
+
+    def get(self, user_id: str, sha256: str) -> bytes | None:
+        return self.objects.get((user_id, sha256))
 
 
 class InMemoryMemoryRepository:
@@ -9,8 +27,8 @@ class InMemoryMemoryRepository:
 
     def __init__(self) -> None:
         self.folders: dict[str, dict[str, Folder]] = {}
-        self.current: dict[str, dict[str, Record]] = {}
-        self.versions: dict[str, dict[tuple[str, int], Record]] = {}
+        self.current: dict[str, dict[str, StoredRecord]] = {}
+        self.versions: dict[str, dict[tuple[str, int], StoredRecord]] = {}
 
     def top_level_folders(self, user_id: str) -> list[str]:
         return [path for path in self.folders.get(user_id, {}) if "/" not in path]
@@ -22,20 +40,21 @@ class InMemoryMemoryRepository:
             raise TopLevelFolderMissingError
         folders[folder.path] = folder
 
-    def current_record(self, user_id: str, record_id: str) -> Record | None:
+    def current_record(self, user_id: str, record_id: str) -> StoredRecord | None:
         return self.current.get(user_id, {}).get(record_id)
 
-    def save_record(self, user_id: str, record: Record, expected_version: int | None) -> None:
+    def save_record(self, user_id: str, stored: StoredRecord, expected_version: int | None) -> None:
+        record = stored.record
         current = self.current_record(user_id, record.id)
-        if (current.version if current else None) != expected_version:
+        if (current.record.version if current else None) != expected_version:
             raise RecordChangedError
         if top_level(record.id) not in self.folders.get(user_id, {}):
             raise TopLevelFolderMissingError
-        self.current.setdefault(user_id, {})[record.id] = record
-        self.versions.setdefault(user_id, {})[(record.id, record.version)] = record
+        self.current.setdefault(user_id, {})[record.id] = stored
+        self.versions.setdefault(user_id, {})[(record.id, record.version)] = stored
 
-    def records(self, user_id: str, refs: Sequence[RecordRef]) -> dict[RecordRef, Record]:
-        found: dict[RecordRef, Record] = {}
+    def records(self, user_id: str, refs: Sequence[RecordRef]) -> dict[RecordRef, StoredRecord]:
+        found: dict[RecordRef, StoredRecord] = {}
         for ref in refs:
             if ref.version is None:
                 record = self.current_record(user_id, ref.id)
@@ -50,8 +69,8 @@ class InMemoryMemoryRepository:
     ) -> list[HistoryEntry]:
         versions = sorted(
             (
-                record
-                for (stored_id, version), record in self.versions.get(user_id, {}).items()
+                stored.record
+                for (stored_id, version), stored in self.versions.get(user_id, {}).items()
                 if stored_id == record_id and (before_version is None or version < before_version)
             ),
             key=lambda record: record.version,

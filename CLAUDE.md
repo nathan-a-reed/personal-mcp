@@ -38,7 +38,7 @@ Issue types: Epic, Story, Task, Bug, Subtask
 - Functions: Python 3.15 on AWS Lambda; the MCP server uses the official MCP Python SDK in stateless JSON mode behind Mangum ([ADR 0004](docs/adr/0004-serve-mcp-from-lambda.md)) and validates Cognito access tokens itself ([ADR 0005](docs/adr/0005-validate-cognito-tokens-in-the-function.md))
 - Testing: Vitest and CDK assertion tests; pytest for functions
 - CI/CD: GitHub Actions with OIDC; test on merge, prod by a manual run ([ADR 0002](docs/adr/0002-deploy-from-github-actions.md))
-- Data: one DynamoDB table for the memory bank, partitioned by user and encrypted with a customer-managed KMS key ([ADR 0010](docs/adr/0010-memory-data-model.md))
+- Data: one DynamoDB table for the memory bank, partitioned by user, and an S3 bucket for bodies over 32 KB, both encrypted with a customer-managed KMS key ([ADR 0010](docs/adr/0010-memory-data-model.md), [ADR 0011](docs/adr/0011-record-body-limits.md))
 - API: API Gateway HTTP API in front of the MCP function, with throttling, access logs, and alarms, served only on its custom domain ([ADR 0007](docs/adr/0007-custom-domains.md))
 
 ## Commands
@@ -73,19 +73,19 @@ bin/app.ts                 Entry point
 lib/config.ts              Typed configuration; account IDs from TEST_ACCOUNT_ID and PROD_ACCOUNT_ID
 lib/personal-mcp-app.ts    Adds a stage for each environment that has an account ID
 lib/stages/                Stage for each environment
-lib/stacks/                `DomainStack` (stateless): certificate, API domain name and record; `AuthStack` (stateful): user pool, sign-in domain, Pre sign-up trigger and allowlist parameter, MCP scope, Claude client; `DataStack` (stateful): memory KMS key and table; `ApiStack` (stateless): MCP function, HTTP API, alarms
+lib/stacks/                `DomainStack` (stateless): certificate, API domain name and record; `AuthStack` (stateful): user pool, sign-in domain, Pre sign-up trigger and allowlist parameter, MCP scope, Claude client; `DataStack` (stateful): memory KMS key, table, bodies bucket with its access-log bucket, and the managed policy for body objects; `ApiStack` (stateless): MCP function, HTTP API, alarms
 lib/constructs/            `pythonFunctionCode()`: bundles a uv project's `src/` and locked arm64 wheels; `accountHostedZone()`: the foundation zone from SSM
 scripts/smoke-test.ts      Run by the deploy workflows after each deploy
 test/                      Tests
 functions/src/mcp_server/  MCP server Lambda: handler.py (entry), server.py (app and client instructions), tools.py, token_verifier.py, observability.py (Powertools logger and metrics)
-functions/src/mcp_server/memory/  Memory bank: models.py (Pydantic), service.py (rules and repository protocol), repository.py (DynamoDB adapter), errors.py
+functions/src/mcp_server/memory/  Memory bank: models.py (Pydantic), service.py (rules, repository and body store protocols), repository.py (DynamoDB adapter), body_store.py (S3 adapter for bodies over 32 KB), errors.py
 functions/src/pre_sign_up/ Pre sign-up trigger: handler.py (entry), service.py (allowlist check), allowlist.py (SSM adapter)
 functions/tests/           pytest; fixtures/events/ holds sample API Gateway events; fakes.py holds in-memory repositories
 docs/adr/                  Architecture decision records
 docs/standards/            Synced from engineering-standards
 ```
 
-Stacks: `PersonalMcp-Test-Domain` (construct path `Test/Domain`), `PersonalMcp-Test-Auth` (`Test/Auth`), `PersonalMcp-Test-Data` (`Test/Data`), `PersonalMcp-Test-Api` (`Test/Api`), and the same for `Prod`, deployed in that order. `Auth` takes the certificate from `Domain`, and Cognito creates the sign-in domain only once `Domain`'s API record resolves. `Api` reads the domain name from `Domain`, the user pool and client IDs from `Auth`, and the memory table from `Data` through stack references within the stage.
+Stacks: `PersonalMcp-Test-Domain` (construct path `Test/Domain`), `PersonalMcp-Test-Auth` (`Test/Auth`), `PersonalMcp-Test-Data` (`Test/Data`), `PersonalMcp-Test-Api` (`Test/Api`), and the same for `Prod`, deployed in that order. `Auth` takes the certificate from `Domain`, and Cognito creates the sign-in domain only once `Domain`'s API record resolves. `Api` reads the domain name from `Domain`, the user pool and client IDs from `Auth`, and the memory table, bodies bucket, and body access policy from `Data` through stack references within the stage.
 
 Rules:
 

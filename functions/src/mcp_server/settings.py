@@ -14,6 +14,7 @@ class Settings:
     client_id: str
     required_scope: str
     memory_table_name: str
+    memory_bucket_name: str
 
     @property
     def jwks_url(self) -> str:
@@ -34,4 +35,5 @@ class Settings:
             client_id=require("USER_POOL_CLIENT_ID"),
             required_scope=require("REQUIRED_SCOPE"),
             memory_table_name=require("MEMORY_TABLE_NAME"),
+            memory_bucket_name=require("MEMORY_BUCKET_NAME"),
         )
